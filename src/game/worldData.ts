@@ -49,6 +49,7 @@ export interface StaticCollider {
   height: number;
   kind: 'tree' | 'rock' | 'building' | 'pole';
   canWinch: boolean;
+  minDensity?: number;
 }
 
 export interface TreeInstanceData {
@@ -215,6 +216,8 @@ export class TaigaWorldData {
   public readonly animalTracks: AnimalTrackData[] = [];
   public readonly roadEvents: RoadEventData[] = [];
   public readonly colliders: StaticCollider[] = [];
+  public treeDensityLimit = 1;
+  public rockDensityLimit = 1;
 
   private readonly cellSize = 24;
   private readonly grid = new Map<number, StaticCollider[]>();
@@ -797,13 +800,19 @@ export class TaigaWorldData {
     return (cx + 1024) * 2048 + (cz + 1024);
   }
 
+  public setActiveForestDensity(density: number): void {
+    this.treeDensityLimit = Math.min(1, density);
+    this.rockDensityLimit = Math.max(0.45, density);
+  }
+
   public addCollider(
     x: number,
     z: number,
     radius: number,
     height: number,
     kind: StaticCollider['kind'],
-    canWinch: boolean
+    canWinch: boolean,
+    minDensity = 0
   ): StaticCollider {
     const col: StaticCollider = {
       id: this.nextColliderId++,
@@ -813,6 +822,7 @@ export class TaigaWorldData {
       height,
       kind,
       canWinch,
+      minDensity,
     };
     this.colliders.push(col);
     const minCx = Math.floor((x - radius) / this.cellSize);
@@ -850,6 +860,8 @@ export class TaigaWorldData {
         if (!bucket) continue;
         for (let i = 0; i < bucket.length; i++) {
           const c = bucket[i];
+          if (c.kind === 'tree' && (c.minDensity ?? 0) > this.treeDensityLimit) continue;
+          if (c.kind === 'rock' && (c.minDensity ?? 0) > this.rockDensityLimit) continue;
           if (!out.includes(c)) out.push(c);
         }
       }
@@ -1051,7 +1063,7 @@ export class TaigaWorldData {
       }
       bucket.push(idx);
 
-      this.addCollider(x, z, 0.38 * scale, 9.5 * scale, 'tree', true);
+      this.addCollider(x, z, 0.38 * scale, 9.5 * scale, 'tree', true, tierPriority);
     }
 
     // 2. Snow-laden understory shrubs / bushes along forest edges & roads
@@ -1086,6 +1098,7 @@ export class TaigaWorldData {
 
       const y = this.sampleHeight(x, z);
       const base = 0.9 + rng() * 2.3;
+      const tierPriority = rng();
       this.rocks.push({
         x,
         y: y - base * 0.25,
@@ -1096,9 +1109,9 @@ export class TaigaWorldData {
         rotY: rng() * Math.PI * 2,
         rotX: (rng() - 0.5) * 0.35,
         tint: 0.78 + rng() * 0.32,
-        tierPriority: rng(),
+        tierPriority,
       });
-      this.addCollider(x, z, base * 0.75, base, 'rock', false);
+      this.addCollider(x, z, base * 0.75, base, 'rock', false, tierPriority);
     }
 
     // 4. Fallen logs near forest edges

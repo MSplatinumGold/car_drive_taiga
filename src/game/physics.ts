@@ -4,6 +4,7 @@ import type {
   CargoKind,
   DamageState,
   GearboxMode,
+  SeasonType,
   SurfaceType,
   VehicleId,
   VehicleOwnedState,
@@ -73,6 +74,7 @@ export interface VehicleControlsInput {
   gearbox: GearboxMode;
   steeringSensitivity: number;
   autoClutchAssist: boolean;
+  season?: SeasonType;
 }
 
 // Reusable scratch math objects (Zero-GC inside 120Hz step)
@@ -101,6 +103,11 @@ export class VehiclePhysics {
 
   public readonly pos = new THREE.Vector3(0, 1.2, 6);
   public readonly quat = new THREE.Quaternion();
+  public readonly prevPos = new THREE.Vector3(0, 1.2, 0);
+  public readonly prevQuat = new THREE.Quaternion();
+  public readonly prevWheelSpring = [0.4, 0.4, 0.4, 0.4];
+  public readonly prevWheelSpin = [0, 0, 0, 0];
+  public readonly prevWheelSteer = [0, 0, 0, 0];
   public readonly vel = new THREE.Vector3();
   public readonly angVel = new THREE.Vector3();
 
@@ -136,6 +143,24 @@ export class VehiclePhysics {
   public autoShiftTimer = 0;
   public stallTimer = 0;
   public lastImpactCooldown = 0;
+  public shiftKick = 0; // brief Forza/NFS FOV punch on upshift
+
+  // Articulated tandem-axle trailer hitch state
+  public trailerAttached = false;
+  public readonly trailerPos = new THREE.Vector3(0, 0.6, 2);
+  public readonly trailerQuat = new THREE.Quaternion();
+  public readonly prevTrailerPos = new THREE.Vector3(0, 0.6, 2);
+  public readonly prevTrailerQuat = new THREE.Quaternion();
+  public trailerHeading = 0;
+  public trailerHitchAngle = 0;
+  public trailerWheelSpin = 0;
+  public prevTrailerWheelSpin = 0;
+  private readonly _trailerHitchWorld = new THREE.Vector3();
+  private readonly _trailerNorm = { x: 0, y: 1, z: 0 };
+  private readonly _trailerUp = new THREE.Vector3();
+  private readonly _trailerFwd = new THREE.Vector3();
+  private readonly _trailerRight = new THREE.Vector3();
+  private readonly _trailerMat = new THREE.Matrix4();
 
   private readonly world: TaigaWorldData;
   private readonly cb: PhysicsCallbacks;
@@ -232,7 +257,41 @@ export class VehiclePhysics {
       w.springLength = eqSpring;
       w.compression = 0.35;
       w.slipMag = 0;
+      this.prevWheelSpring[w.id] = eqSpring;
+      this.prevWheelSpin[w.id] = w.spinAngle;
+      this.prevWheelSteer[w.id] = 0;
     }
+    this.prevPos.copy(this.pos);
+    this.prevQuat.copy(this.quat);
+    this.snapTrailerBehindCar();
+  }
+
+  public setTrailerAttached(attached: boolean): void {
+    this.trailerAttached = attached;
+    if (attached) {
+      this.snapTrailerBehindCar();
+    } else {
+      this.trailerHitchAngle = 0;
+    }
+  }
+
+  public snapTrailerBehindCar(): void {
+    const tongueLen = 2.65;
+    _fwd.set(0, 0, 1).applyQuaternion(this.quat);
+    this.trailerHeading = Math.atan2(_fwd.x, _fwd.z);
+    this.trailerHitchAngle = 0;
+    this._trailerHitchWorld
+      .set(0, 0.12, this.spec.hitchOffsetZ)
+      .applyQuaternion(this.quat)
+      .add(this.pos);
+    const tx = this._trailerHitchWorld.x - Math.sin(this.trailerHeading) * tongueLen;
+    const tz = this._trailerHitchWorld.z - Math.cos(this.trailerHeading) * tongueLen;
+    const ty = this.world.sampleHeight(tx, tz) + 0.56;
+    this.trailerPos.set(tx, ty, tz);
+    this.trailerQuat.setFromAxisAngle(_up, this.trailerHeading);
+    this.prevTrailerPos.copy(this.trailerPos);
+    this.prevTrailerQuat.copy(this.trailerQuat);
+    this.prevTrailerWheelSpin = this.trailerWheelSpin;
   }
 
   public setOrderCargo(items: CargoKind[]): void {
@@ -283,6 +342,7 @@ export class VehiclePhysics {
   public shiftGear(delta: -1 | 1): void {
     const next = Math.max(-1, Math.min(5, this.gear + delta));
     if (next !== this.gear) {
+      if (delta === 1 && next >= 2 && this.speedKmh > 18) this.shiftKick = 1.0;
       this.gear = next;
       this.shiftCooldown = 0.14;
       this.cb.onGearShift();
@@ -451,8 +511,25 @@ export class VehiclePhysics {
   }
 
   public step(dt: number, input: VehicleControlsInput): void {
+    // Snapshot previous physics state for rock-solid frame interpolation (zero car jitter!)
+    this.prevPos.copy(this.pos);
+    this.prevQuat.copy(this.quat);
+    this.prevTrailerPos.copy(this.trailerPos);
+    this.prevTrailerQuat.copy(this.trailerQuat);
+    this.prevTrailerWheelSpin = this.trailerWheelSpin;
+    for (let i = 0; i < 4; i++) {
+      this.prevWheelSpring[i] = this.wheels[i].springLength;
+      this.prevWheelSpin[i] = this.wheels[i].spinAngle;
+      this.prevWheelSteer[i] = this.wheels[i].steerAngle;
+    }
+
     if (this.shiftCooldown > 0) this.shiftCooldown -= dt;
     if (this.lastImpactCooldown > 0) this.lastImpactCooldown -= dt;
+    if (this.shiftKick > 0) this.shiftKick = Math.max(0, this.shiftKick - dt * 3.8);
+
+    const season: SeasonType = input.season ?? 'winter';
+    const seasonGripMult = season === 'autumn' ? 1.14 : season === 'thaw' ? 0.92 : 1.0;
+    const seasonDragMult = season === 'thaw' ? 1.32 : season === 'autumn' ? 0.72 : 1.0;
 
     // 1. World axes of chassis
     _fwd.set(0, 0, 1).applyQuaternion(this.quat);
@@ -460,8 +537,9 @@ export class VehiclePhysics {
     _carUp.set(0, 1, 0).applyQuaternion(this.quat);
 
     const cargoMass = this.getAttachedCargoMass();
+    const trailerMass = this.trailerAttached ? 920 : 0;
     const fuelMass = this.owned.fuel * 0.74;
-    const totalMass = this.spec.massKg + cargoMass + fuelMass;
+    const totalMass = this.spec.massKg + cargoMass + fuelMass + trailerMass * 0.55;
     const invMass = 1 / totalMass;
 
     // Effective inertia tensor (heavy roof cargo boosts roll inertia!)
@@ -473,20 +551,22 @@ export class VehiclePhysics {
     this.speedKmh = fwdSpeed * 3.6;
     const absSpeed = Math.abs(fwdSpeed);
 
-    // 2. Crisp speed-sensitive steering + damaged suspension pull
-    const speedFactor = 1 / (1 + absSpeed * 0.028);
+    // 2. Per-vehicle speed-sensitive steering + damaged suspension pull
+    const speedFactor = 1 / (1 + absSpeed * 0.024);
     const suspPull =
       this.owned.damage.suspension < 85
         ? ((100 - this.owned.damage.suspension) / 100) * 0.09
         : 0;
     const targetSteer =
       THREE.MathUtils.clamp(
-        -input.steer * this.spec.maxSteerAngle * (0.64 + 0.36 * speedFactor) * input.steeringSensitivity +
+        -input.steer * this.spec.maxSteerAngle * (0.62 + 0.38 * speedFactor) * input.steeringSensitivity +
           suspPull,
         -this.spec.maxSteerAngle,
         this.spec.maxSteerAngle
       );
-    const steerRate = Math.abs(targetSteer) > Math.abs(this.steerCurrent) ? 13.5 : 16.5;
+    const steerRate =
+      (Math.abs(targetSteer) > Math.abs(this.steerCurrent) ? 13.5 : 16.5) *
+      this.spec.steeringResponse;
     this.steerCurrent = THREE.MathUtils.lerp(
       this.steerCurrent,
       targetSteer,
@@ -541,6 +621,7 @@ export class VehiclePhysics {
         } else if (this.autoShiftTimer <= 0 && this.gear >= 1) {
           if (this.rpm > this.spec.redlineRpm * 0.8 && this.gear < 5 && this.maxSlip < 0.6) {
             this.gear++;
+            this.shiftKick = 1.0;
             this.autoShiftTimer = 0.42;
             this.cb.onGearShift();
           } else if (
@@ -587,12 +668,14 @@ export class VehiclePhysics {
     const avgWheelOmega = drivenCount > 0 ? drivenOmegaSum / drivenCount : 0;
     const coupledRpm = Math.abs(avgWheelOmega * totalRatio) * (60 / (Math.PI * 2));
 
-    // Engine torque curve
+    // Forza Horizon 4-style progressive torque curve (diesels peak low & pull hard!)
     const engHealth = 0.4 + 0.6 * (this.owned.damage.engine / 100);
     const hasTurbo = this.owned.upgrades.turbo;
     const rpmNorm = THREE.MathUtils.clamp(this.rpm / this.spec.redlineRpm, 0, 1.05);
-    const baseCurve = 0.62 + 0.38 * Math.sin(Math.min(1, rpmNorm) * Math.PI * 0.92);
-    const revLimiter = this.rpm >= this.spec.redlineRpm ? 0.15 : 1.0;
+    const baseCurve = this.spec.isDiesel
+      ? 0.82 + 0.26 * Math.sin(Math.min(1, rpmNorm * 1.15) * Math.PI * 0.78)
+      : 0.66 + 0.42 * Math.sin(Math.min(1, rpmNorm) * Math.PI * 0.92);
+    const revLimiter = this.rpm >= this.spec.redlineRpm ? 0.14 : 1.0;
 
     if (this.engineRunning) {
       const boostTarget =
@@ -808,16 +891,24 @@ export class VehiclePhysics {
         }
         const driveForce = (totalWheelTorque * torqueShare) / this.spec.wheelRadius;
 
-        // Braking force (front-biased)
+        // ABS-modulated progressive braking (front bias + prevents instant snow lockup!)
         const isRearHandbrake = input.handbrake && !w.isFront;
-        const brakeForceMax =
-          (isRearHandbrake ? 5200 : effectiveBrake * (w.isFront ? 3900 : 2600));
+        const absPulse =
+          effectiveBrake > 0.35 && absSpeed > 3.5 && !isRearHandbrake
+            ? 0.88 + 0.12 * Math.sin(performance.now() * 0.045 + i * 1.4)
+            : 1.0;
+        const axleShare = w.isFront
+          ? this.spec.frontBrakeBias * 0.5
+          : (1 - this.spec.frontBrakeBias) * 0.5;
+        const brakeForceMax = isRearHandbrake
+          ? this.spec.brakeForceN * 0.38
+          : effectiveBrake * this.spec.brakeForceN * axleShare * absPulse;
 
-        // Surface friction coefficient (studs shine on ice, aired-down tires bite deep snow!)
+        // Surface friction coefficient (season + studs + chains + aired-down tires!)
         const sPhys = SURFACE_PHYSICS[surfInfo.surface];
-        let surfMu = sPhys.mu * this.spec.baseGrip * liftGripBonus;
+        let surfMu = sPhys.mu * this.spec.baseGrip * liftGripBonus * seasonGripMult;
         if (surfInfo.surface === 'ice') {
-          surfMu *= chainMult * studsBonus;
+          surfMu *= chainMult * studsBonus * (season === 'autumn' ? 1.65 : season === 'thaw' ? 0.88 : 1.0);
         } else if (surfInfo.surface === 'deep_snow') {
           surfMu *= chainMult * (this.lowTirePressure ? 1.18 : 1.0);
         } else if (this.chainsEquipped) {
@@ -1020,10 +1111,19 @@ export class VehiclePhysics {
     } else if (!roadEv) {
       this.lastBranchEventId = -1;
     }
-    const aeroDrag = 0.24 + (this.chainsEquipped ? 0.05 : 0);
-    _forceSum.x -= this.vel.x * (aeroDrag * absSpeed + deepDrag * 46);
+    // Realistic Forza-style longitudinal weight transfer (nose dive on brake, squat on launch!)
+    if (groundedCount >= 2) {
+      const pitchDive =
+        (effectiveBrake * this.spec.brakeForceN * 0.00018 -
+          effectiveThrottle * this.spec.peakTorqueNm * 0.00085) *
+        Math.min(1, 0.35 + absSpeed * 0.08);
+      _torqueSum.addScaledVector(_right, pitchDive * totalMass * 0.65);
+    }
+
+    const aeroDrag = this.spec.aeroDragCoeff + (this.chainsEquipped ? 0.05 : 0) + (this.trailerAttached ? 0.14 : 0);
+    _forceSum.x -= this.vel.x * (aeroDrag * absSpeed + deepDrag * 46 * seasonDragMult);
     _forceSum.y -= this.vel.y * 14;
-    _forceSum.z -= this.vel.z * (aeroDrag * absSpeed + deepDrag * 46);
+    _forceSum.z -= this.vel.z * (aeroDrag * absSpeed + deepDrag * 46 * seasonDragMult);
 
     // Subtle downhill slope-hugging downforce when fast & grounded so steep descents feel planted!
     if (groundedCount >= 2 && absSpeed > 3) {
@@ -1171,6 +1271,43 @@ export class VehiclePhysics {
         dc.vel.z *= Math.exp(-6.5 * dt);
         dc.rotX = THREE.MathUtils.lerp(dc.rotX, 0, 1 - Math.exp(-5 * dt));
       }
+    }
+
+    // 14. Articulated trailer hitch solver (jackknife-clamped ±68°, terrain-aligned!)
+    if (this.trailerAttached) {
+      const tongueLen = 2.65;
+      this._trailerHitchWorld
+        .set(0, 0.12, this.spec.hitchOffsetZ)
+        .applyQuaternion(this.quat)
+        .add(this.pos);
+
+      const dx = this._trailerHitchWorld.x - this.trailerPos.x;
+      const dz = this._trailerHitchWorld.z - this.trailerPos.z;
+      let targetHeading = Math.atan2(dx, dz);
+
+      const carHead = this.getHeadingRad();
+      let rel = targetHeading - carHead;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      const maxAngle = 1.18;
+      rel = Math.max(-maxAngle, Math.min(maxAngle, rel));
+      targetHeading = carHead + rel;
+      this.trailerHeading = targetHeading;
+      this.trailerHitchAngle = rel;
+
+      const tx = this._trailerHitchWorld.x - Math.sin(targetHeading) * tongueLen;
+      const tz = this._trailerHitchWorld.z - Math.cos(targetHeading) * tongueLen;
+      const ty = this.world.sampleHeight(tx, tz) + 0.56;
+      this.trailerPos.set(tx, ty, tz);
+      this.trailerWheelSpin += fwdSpeed * dt * 2.1;
+
+      this.world.sampleNormal(tx, tz, this._trailerNorm);
+      this._trailerUp.set(this._trailerNorm.x, this._trailerNorm.y, this._trailerNorm.z).normalize();
+      this._trailerFwd.set(Math.sin(targetHeading), 0, Math.cos(targetHeading));
+      this._trailerRight.crossVectors(this._trailerUp, this._trailerFwd).normalize();
+      this._trailerFwd.crossVectors(this._trailerRight, this._trailerUp).normalize();
+      this._trailerMat.makeBasis(this._trailerRight, this._trailerUp, this._trailerFwd);
+      this.trailerQuat.setFromRotationMatrix(this._trailerMat);
     }
   }
 

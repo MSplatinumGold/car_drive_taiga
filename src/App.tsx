@@ -61,6 +61,8 @@ export default function App() {
               onCycleCamera={() => engine.cycleCamera()}
               onCycleTime={() => engine.cycleTimeOfDay()}
               onCycleWeather={() => engine.cycleWeather()}
+              onCycleSeason={() => engine.cycleSeason()}
+              onToggleTrailer={() => engine.toggleTrailer()}
               onCycleHud={() => engine.cycleHudMode()}
               onToggleMute={() => engine.toggleMute()}
               onTeleport={(locId) => engine.teleportToLocation(locId)}
@@ -73,8 +75,10 @@ export default function App() {
           {hud.phase === 'base' && (
             <BaseModal
               save={save}
+              trailerAttached={hud.trailerAttached}
               onClose={() => engine.setPhase('playing')}
               onSwitchVehicle={(id) => engine.switchVehicle(id)}
+              onToggleTrailer={() => engine.toggleTrailer()}
               onPaint={(hex) => engine.paintVehicle(hex)}
               onBuyUpgrade={(id) => engine.buyUpgrade(id)}
               onRefuel={() => engine.refuelFull()}
@@ -96,6 +100,10 @@ export default function App() {
               onChangeAudio={(a) => engine.setAudioSettings(a)}
               onChangeTime={(t) => engine.setTimeOfDay(t)}
               onChangeWeather={(w) => engine.setWeather(w)}
+              onChangeSeason={(s) => engine.setSeason(s)}
+              onChangeDynamicTime={(v) => engine.setDynamicTime(v)}
+              onChangeDynamicWeather={(v) => engine.setDynamicWeather(v)}
+              onChangeMobileHud={(m) => engine.setMobileHud(m)}
               onTow={() => engine.towToSawmill()}
             />
           )}

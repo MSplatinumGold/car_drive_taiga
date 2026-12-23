@@ -286,6 +286,7 @@ export class TaigaAudioEngine {
     weather: WeatherType;
     paused: boolean;
     cockpit: boolean;
+    isDiesel?: boolean;
   }): void {
     if (!this.initialized || !this.ctx || !this.engineGain) return;
     const t = this.ctx.currentTime;
@@ -294,19 +295,21 @@ export class TaigaAudioEngine {
     const sfxVol = this.settings.sfxVolume * muteFactor;
     const cabinMuffle = params.cockpit ? 0.62 : 1.0;
 
-    // Engine pitch & rev limiter stutter
+    // Engine pitch & rev limiter stutter (deep heavy growl for Soviet diesel trucks!)
     const rpmNorm = Math.max(0.12, Math.min(1.08, params.rpm / params.redlineRpm));
     let limiterCut = 1;
     if (params.engineRunning && params.rpm > params.redlineRpm * 0.96 && params.throttle > 0.3) {
-      this.limiterPhase += params.dt * 28;
+      this.limiterPhase += params.dt * (params.isDiesel ? 18 : 28);
       limiterCut = Math.sin(this.limiterPhase) > 0 ? 1 : 0.15;
     }
-    const baseFreq = 26 + rpmNorm * 145;
+    const baseFreq = params.isDiesel
+      ? 18 + rpmNorm * 78
+      : 26 + rpmNorm * 145;
     this.osc1?.frequency.setTargetAtTime(baseFreq, t, 0.03);
-    this.osc2?.frequency.setTargetAtTime(baseFreq * 2.01, t, 0.03);
+    this.osc2?.frequency.setTargetAtTime(baseFreq * (params.isDiesel ? 1.5 : 2.01), t, 0.03);
     this.oscSub?.frequency.setTargetAtTime(baseFreq * 0.5, t, 0.03);
     this.engineFilter?.frequency.setTargetAtTime(
-      (220 + rpmNorm * 950 + params.throttle * 420) * cabinMuffle,
+      ((params.isDiesel ? 165 : 220) + rpmNorm * (params.isDiesel ? 520 : 950) + params.throttle * 420) * cabinMuffle,
       t,
       0.04
     );
@@ -352,16 +355,18 @@ export class TaigaAudioEngine {
     this.chainGain?.gain.setTargetAtTime(chainAmp, t, 0.06);
     this.chainFilter?.frequency.setTargetAtTime(1900 + speedNorm * 1600, t, 0.06);
 
-    // Wind howl
+    // Wind howl + Need for Speed high-speed air rush surge (> 65 km/h)
     const weatherWind =
       params.weather === 'blizzard' ? 1.0 : params.weather === 'snow' ? 0.38 : 0.14;
-    const windLevel = (weatherWind * 0.14 + speedNorm * 0.09) * sfxVol * cabinMuffle;
+    const nfsRush = Math.max(0, Math.min(1, (Math.abs(params.speedKmh) - 65) / 85));
+    const windLevel =
+      (weatherWind * 0.14 + speedNorm * 0.09 + nfsRush * nfsRush * 0.2) * sfxVol * cabinMuffle;
     this.windFilter?.frequency.setTargetAtTime(
-      190 + weatherWind * 290 + speedNorm * 220,
+      190 + weatherWind * 290 + speedNorm * 240 + nfsRush * 680,
       t,
-      0.15
+      0.12
     );
-    this.windGain?.gain.setTargetAtTime(windLevel, t, 0.15);
+    this.windGain?.gain.setTargetAtTime(windLevel, t, 0.12);
 
     // Winch motor
     if (params.winchActive) {

@@ -11,8 +11,10 @@ import type { DamageState, SaveState, UpgradeId, VehicleId } from '../game/types
 
 interface BaseModalProps {
   save: SaveState;
+  trailerAttached: boolean;
   onClose: () => void;
   onSwitchVehicle: (id: VehicleId) => void;
+  onToggleTrailer: () => void;
   onPaint: (hex: string) => void;
   onBuyUpgrade: (id: UpgradeId) => void;
   onRefuel: () => void;
@@ -32,8 +34,10 @@ const DAMAGE_LABELS: Record<keyof DamageState, string> = {
 
 export function BaseModal({
   save,
+  trailerAttached,
   onClose,
   onSwitchVehicle,
+  onToggleTrailer,
   onPaint,
   onBuyUpgrade,
   onRefuel,
@@ -97,8 +101,8 @@ export function BaseModal({
         <div className="taiga-scroll flex-1 overflow-y-auto p-6">
           {tab === 'garage' && (
             <div className="flex flex-col gap-6">
-              {/* All 4 Soviet vehicles switcher */}
-              <div className="grid gap-3 sm:grid-cols-2">
+              {/* All 6 Soviet vehicles switcher */}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {VEHICLE_ORDER.map((id) => {
                   const v = VEHICLE_SPECS[id];
                   const active = save.activeVehicle === id;
@@ -106,29 +110,49 @@ export function BaseModal({
                     <button
                       key={id}
                       onClick={() => onSwitchVehicle(id)}
-                      className={`cursor-pointer rounded-xl border p-4 text-left transition-colors ${
+                      className={`cursor-pointer rounded-xl border p-3.5 text-left transition-colors ${
                         active
                           ? 'border-amber-400 bg-amber-500/12'
                           : 'border-slate-400/20 bg-[#131d31] hover:border-slate-400/40'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-display text-lg font-bold text-white">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display text-base font-bold text-white">
                           {v.name}
                         </span>
-                        {active && <Check className="h-4 w-4 text-amber-400" />}
+                        {active && <Check className="h-4 w-4 shrink-0 text-amber-400" />}
                       </div>
-                      <div className="mt-0.5 text-xs text-slate-300">{v.subtitle}</div>
-                      <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-400 tabular-nums">
+                      <div className="mt-0.5 text-[11px] text-slate-300">{v.subtitle}</div>
+                      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-400 tabular-nums">
                         <span>{v.massKg} кг</span>
                         <span aria-hidden="true">·</span>
                         <span>{v.peakTorqueNm} Нм</span>
                         <span aria-hidden="true">·</span>
-                        <span>Клиренс {Math.round(v.bellyClearance * 100)} см</span>
+                        <span>{v.isDiesel ? 'Дизель' : 'Бензин'}</span>
                       </div>
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Free Cargo Trailer hitch toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-400/20 bg-[#131d31] px-4 py-3">
+                <div>
+                  <div className="text-sm font-semibold text-white">Двухосный грузовой прицеп</div>
+                  <div className="text-xs text-slate-400">
+                    Подходит ко всей технике · Клавиша быстрого переключения: Y
+                  </div>
+                </div>
+                <button
+                  onClick={onToggleTrailer}
+                  className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-bold transition-colors ${
+                    trailerAttached
+                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                  }`}
+                >
+                  {trailerAttached ? 'Отцепить прицеп' : 'Прицепить бесплатно'}
+                </button>
               </div>
 
               {/* Paint swatches */}

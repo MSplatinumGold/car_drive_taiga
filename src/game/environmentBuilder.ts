@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD_LOCATIONS } from './constants';
 import type { ProceduralTextureSet } from './textures';
-import type { GraphicsSettings } from './types';
+import type { GraphicsSettings, SeasonType } from './types';
 import {
   BRIDGE_INFO,
   HEIGHT_GRID_SEGS,
@@ -52,6 +52,8 @@ export interface EnvironmentBundle {
   uTime: { value: number };
   uWindStrength: { value: number };
   updateAtmosphereAnim: (dt: number, timeSec: number, windStrength: number) => void;
+  updateLods: (camPos: THREE.Vector3, drawDistance: number) => void;
+  applySeason: (season: SeasonType) => void;
   dispose: () => void;
 }
 
@@ -309,6 +311,7 @@ export function buildEnvironment(
   tex: ProceduralTextureSet,
   gfx: GraphicsSettings
 ): EnvironmentBundle {
+  world.setActiveForestDensity(gfx.forestDensity);
   const group = new THREE.Group();
   const outpostLights: THREE.PointLight[] = [];
   const campfireLights: Array<{ light: THREE.PointLight; baseIntensity: number; phase: number }> = [];
@@ -512,14 +515,10 @@ export function buildEnvironment(
   group.add(pondMesh);
   disposables.push(pondGeo);
 
-  // 4. OPTIMIZED MULTI-SPECIES BOREAL FOREST (merged geometries + frustumCulled=true!)
-  // Cuts 10 draw calls -> 3 per spruce, plus Scots Pine, Silver Birch & understory bushes!
+  // 4. OPTIMIZED 3×3 SPATIAL-CHUNK FOREST WITH LOD0 (detailed) / LOD1 (cheap cone proxy) / CULLED!
   const visibleTrees = world.trees.filter(
-    (t) => t.tierPriority <= Math.min(1, gfx.forestDensity)
+    (t) => t.tierPriority <= world.treeDensityLimit
   );
-  const spruces = visibleTrees.filter((t) => t.archetype === 0);
-  const pines = visibleTrees.filter((t) => t.archetype === 1);
-  const birches = visibleTrees.filter((t) => t.archetype === 2);
 
   const spruceTrunkMat = makeEnvMat(gfx.materialTier, {
     color: 0x4b382a,
@@ -553,6 +552,9 @@ export function buildEnvironment(
     roughness: 0.92,
     envMapIntensity: 0.06,
   });
+  const lodProxyMat = makeEnvMat('lambert', {
+    color: 0xffffff,
+  });
 
   const attachWindSway = (mat: THREE.Material) => {
     mat.onBeforeCompile = (shader) => {
@@ -581,7 +583,15 @@ export function buildEnvironment(
     attachWindSway(treeSnowMat);
     attachWindSway(birchTwigMat);
   }
-  disposables.push(spruceTrunkMat, pineBarkMat, birchBarkMat, foliageMat, treeSnowMat, birchTwigMat);
+  disposables.push(
+    spruceTrunkMat,
+    pineBarkMat,
+    birchBarkMat,
+    foliageMat,
+    treeSnowMat,
+    birchTwigMat,
+    lodProxyMat
+  );
 
   const mat4 = new THREE.Matrix4();
   const pos = new THREE.Vector3();
@@ -589,6 +599,197 @@ export function buildEnvironment(
   const scl = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0);
   const col = new THREE.Color();
+
+  // Shared merged tree geometries across all 9 spatial chunks!
+  const spruceTrunkGeo = new THREE.CylinderGeometry(0.14, 0.34, 5.2, 6).translate(0, 2.5, 0);
+  const spruceFolGeo = safeMerge([
+    new THREE.ConeGeometry(2.55, 2.9, 7).translate(0, 3.1, 0),
+    new THREE.ConeGeometry(2.15, 2.8, 7).translate(0, 4.6, 0),
+    new THREE.ConeGeometry(1.7, 2.7, 6).translate(0, 6.1, 0),
+    new THREE.ConeGeometry(1.22, 2.5, 6).translate(0, 7.6, 0),
+    new THREE.ConeGeometry(0.72, 2.3, 5).translate(0, 9.0, 0),
+  ]);
+  const spruceSnowGeo = safeMerge([
+    new THREE.ConeGeometry(1.9, 0.85, 7).translate(0, 4.05, 0),
+    new THREE.ConeGeometry(1.45, 0.82, 6).translate(0, 5.6, 0),
+    new THREE.ConeGeometry(1.02, 0.78, 6).translate(0, 7.1, 0),
+    new THREE.ConeGeometry(0.62, 0.72, 5).translate(0, 8.6, 0),
+  ]);
+  const pineTrunkGeo = safeMerge([
+    new THREE.CylinderGeometry(0.16, 0.34, 8.6, 6).translate(0, 4.2, 0),
+    new THREE.CylinderGeometry(0.08, 0.13, 2.2, 5).rotateZ(0.85).translate(0.9, 6.7, 0.1),
+    new THREE.CylinderGeometry(0.07, 0.12, 1.9, 5).rotateZ(-0.78).translate(-0.85, 7.2, -0.2),
+  ]);
+  const pineFolGeo = safeMerge([
+    new THREE.DodecahedronGeometry(2.15, 0).scale(1.25, 0.52, 1.15).translate(0, 8.3, 0),
+    new THREE.DodecahedronGeometry(1.45, 0).scale(1.2, 0.5, 1.1).translate(1.45, 7.45, 0.25),
+    new THREE.DodecahedronGeometry(1.3, 0).scale(1.15, 0.48, 1.05).translate(-1.35, 7.9, -0.3),
+    new THREE.DodecahedronGeometry(1.35, 0).scale(1.1, 0.55, 1.1).translate(0.15, 9.25, 0.1),
+  ]);
+  const pineSnowGeo = safeMerge([
+    new THREE.DodecahedronGeometry(1.8, 0).scale(1.18, 0.24, 1.08).translate(0, 8.85, 0),
+    new THREE.DodecahedronGeometry(1.15, 0).scale(1.12, 0.22, 1.0).translate(1.45, 7.92, 0.25),
+    new THREE.DodecahedronGeometry(1.05, 0).scale(1.08, 0.22, 0.96).translate(-1.35, 8.32, -0.3),
+  ]);
+  const birchTrunkGeo = safeMerge([
+    new THREE.CylinderGeometry(0.11, 0.22, 7.2, 6).translate(0, 3.5, 0),
+    new THREE.CylinderGeometry(0.06, 0.1, 2.2, 5).rotateZ(0.38).translate(0.45, 5.9, 0.08),
+    new THREE.CylinderGeometry(0.055, 0.095, 2.0, 5).rotateZ(-0.4).translate(-0.42, 5.7, -0.1),
+  ]);
+  const birchBranchGeo = safeMerge([
+    new THREE.DodecahedronGeometry(1.55, 0).scale(1.08, 0.85, 1.0).translate(0, 7.45, 0),
+    new THREE.DodecahedronGeometry(1.18, 0).scale(1.05, 0.82, 1.0).translate(0.95, 6.75, 0.28),
+    new THREE.DodecahedronGeometry(1.12, 0).scale(1.0, 0.8, 0.98).translate(-0.88, 6.65, -0.22),
+    new THREE.DodecahedronGeometry(1.02, 0).scale(0.95, 0.88, 0.95).translate(0.12, 8.35, 0.1),
+  ]);
+  const lodConeGeo = new THREE.ConeGeometry(2.35, 8.8, 4).translate(0, 5.0, 0);
+  disposables.push(
+    spruceTrunkGeo,
+    spruceFolGeo,
+    spruceSnowGeo,
+    pineTrunkGeo,
+    pineFolGeo,
+    pineSnowGeo,
+    birchTrunkGeo,
+    birchBranchGeo,
+    lodConeGeo
+  );
+
+  interface ForestChunk {
+    cx: number;
+    cz: number;
+    lod0: THREE.Group;
+    lod1: THREE.Group;
+  }
+  const forestChunks: ForestChunk[] = [];
+  const snowCapMeshes: THREE.Object3D[] = [];
+  const gridN = 3;
+  const chunkSize = WORLD_SIZE / gridN;
+  const buckets: typeof visibleTrees[] = Array.from({ length: gridN * gridN }, () => []);
+  for (let i = 0; i < visibleTrees.length; i++) {
+    const t = visibleTrees[i];
+    const gx = Math.max(0, Math.min(gridN - 1, Math.floor((t.x + WORLD_HALF) / chunkSize)));
+    const gz = Math.max(0, Math.min(gridN - 1, Math.floor((t.z + WORLD_HALF) / chunkSize)));
+    buckets[gz * gridN + gx].push(t);
+  }
+
+  for (let gz = 0; gz < gridN; gz++) {
+    for (let gx = 0; gx < gridN; gx++) {
+      const list = buckets[gz * gridN + gx];
+      if (list.length === 0) continue;
+
+      const lod0 = new THREE.Group();
+      const lod1 = new THREE.Group();
+      group.add(lod0, lod1);
+
+      const sp = list.filter((t) => t.archetype === 0);
+      const pn = list.filter((t) => t.archetype === 1);
+      const br = list.filter((t) => t.archetype === 2);
+
+      const addIM = (parent: THREE.Group, g: THREE.BufferGeometry, m: THREE.Material, n: number, cs: boolean) => {
+        const im = new THREE.InstancedMesh(g, m, n);
+        im.castShadow = cs;
+        im.receiveShadow = cs;
+        im.frustumCulled = true;
+        parent.add(im);
+        return im;
+      };
+
+      if (sp.length > 0) {
+        const imTr = addIM(lod0, spruceTrunkGeo, spruceTrunkMat, sp.length, castShadows && gfx.shadowMapSize >= 1024);
+        const imFo = addIM(lod0, spruceFolGeo, foliageMat, sp.length, castShadows);
+        const imSn = addIM(lod0, spruceSnowGeo, treeSnowMat, sp.length, false);
+        snowCapMeshes.push(imSn);
+        for (let i = 0; i < sp.length; i++) {
+          const t = sp[i];
+          pos.set(t.x, t.y - 0.18, t.z);
+          quat.setFromAxisAngle(up, t.rotY);
+          scl.set(t.scale, t.scale, t.scale);
+          mat4.compose(pos, quat, scl);
+          imTr.setMatrixAt(i, mat4);
+          imFo.setMatrixAt(i, mat4);
+          imSn.setMatrixAt(i, mat4);
+          col.setRGB(0.08 * t.tint, 0.21 * t.tint, 0.13 * t.tint);
+          imFo.setColorAt(i, col);
+        }
+        [imTr, imFo, imSn].forEach((im) => {
+          im.instanceMatrix.needsUpdate = true;
+          if (im.instanceColor) im.instanceColor.needsUpdate = true;
+          im.computeBoundingSphere();
+        });
+      }
+
+      if (pn.length > 0) {
+        const imTr = addIM(lod0, pineTrunkGeo, pineBarkMat, pn.length, castShadows && gfx.shadowMapSize >= 1024);
+        const imFo = addIM(lod0, pineFolGeo, foliageMat, pn.length, castShadows);
+        const imSn = addIM(lod0, pineSnowGeo, treeSnowMat, pn.length, false);
+        snowCapMeshes.push(imSn);
+        for (let i = 0; i < pn.length; i++) {
+          const t = pn[i];
+          pos.set(t.x, t.y - 0.18, t.z);
+          quat.setFromAxisAngle(up, t.rotY);
+          scl.set(t.scale * 1.04, t.scale * 1.08, t.scale * 1.04);
+          mat4.compose(pos, quat, scl);
+          imTr.setMatrixAt(i, mat4);
+          imFo.setMatrixAt(i, mat4);
+          imSn.setMatrixAt(i, mat4);
+          col.setRGB(0.13 * t.tint, 0.24 * t.tint, 0.12 * t.tint);
+          imFo.setColorAt(i, col);
+        }
+        [imTr, imFo, imSn].forEach((im) => {
+          im.instanceMatrix.needsUpdate = true;
+          if (im.instanceColor) im.instanceColor.needsUpdate = true;
+          im.computeBoundingSphere();
+        });
+      }
+
+      if (br.length > 0) {
+        const imTr = addIM(lod0, birchTrunkGeo, birchBarkMat, br.length, castShadows && gfx.shadowMapSize >= 1024);
+        const imBr = addIM(lod0, birchBranchGeo, birchTwigMat, br.length, false);
+        for (let i = 0; i < br.length; i++) {
+          const t = br[i];
+          pos.set(t.x, t.y - 0.15, t.z);
+          quat.setFromAxisAngle(up, t.rotY);
+          scl.set(t.scale * 0.92, t.scale * 1.12, t.scale * 0.92);
+          mat4.compose(pos, quat, scl);
+          imTr.setMatrixAt(i, mat4);
+          imBr.setMatrixAt(i, mat4);
+          col.setRGB(0.68 * t.tint, 0.74 * t.tint, 0.8 * t.tint);
+          imBr.setColorAt(i, col);
+        }
+        [imTr, imBr].forEach((im) => {
+          im.instanceMatrix.needsUpdate = true;
+          if (im.instanceColor) im.instanceColor.needsUpdate = true;
+          im.computeBoundingSphere();
+        });
+      }
+
+      // LOD1 ultra-cheap 4-sided cone proxy for distant horizon forests!
+      const imLod = addIM(lod1, lodConeGeo, lodProxyMat, list.length, false);
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        pos.set(t.x, t.y - 0.18, t.z);
+        quat.setFromAxisAngle(up, t.rotY);
+        scl.set(t.scale * 0.95, t.scale * (t.archetype === 1 ? 1.15 : 1.0), t.scale * 0.95);
+        mat4.compose(pos, quat, scl);
+        imLod.setMatrixAt(i, mat4);
+        if (t.archetype === 2) col.setRGB(0.55 * t.tint, 0.58 * t.tint, 0.62 * t.tint);
+        else col.setRGB(0.1 * t.tint, 0.22 * t.tint, 0.12 * t.tint);
+        imLod.setColorAt(i, col);
+      }
+      imLod.instanceMatrix.needsUpdate = true;
+      if (imLod.instanceColor) imLod.instanceColor.needsUpdate = true;
+      imLod.computeBoundingSphere();
+      lod1.visible = false;
+
+      forestChunks.push({
+        cx: -WORLD_HALF + (gx + 0.5) * chunkSize,
+        cz: -WORLD_HALF + (gz + 0.5) * chunkSize,
+        lod0,
+        lod1,
+      });
+    }
+  }
 
   const makeForestIM = (
     g: THREE.BufferGeometry,
@@ -604,137 +805,6 @@ export function buildEnvironment(
     disposables.push(g);
     return im;
   };
-
-  // --- Archetype 0: Siberian Spruce (3 draw calls total instead of 10!) ---
-  if (spruces.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.14, 0.34, 5.2, 6);
-    trunkGeo.translate(0, 2.5, 0);
-
-    const spFolParts = [
-      new THREE.ConeGeometry(2.55, 2.9, 7).translate(0, 3.1, 0),
-      new THREE.ConeGeometry(2.15, 2.8, 7).translate(0, 4.6, 0),
-      new THREE.ConeGeometry(1.7, 2.7, 6).translate(0, 6.1, 0),
-      new THREE.ConeGeometry(1.22, 2.5, 6).translate(0, 7.6, 0),
-      new THREE.ConeGeometry(0.72, 2.3, 5).translate(0, 9.0, 0),
-    ];
-    const spFolGeo = safeMerge(spFolParts);
-
-    const spSnowParts = [
-      new THREE.ConeGeometry(1.9, 0.85, 7).translate(0, 4.05, 0),
-      new THREE.ConeGeometry(1.45, 0.82, 6).translate(0, 5.6, 0),
-      new THREE.ConeGeometry(1.02, 0.78, 6).translate(0, 7.1, 0),
-      new THREE.ConeGeometry(0.62, 0.72, 5).translate(0, 8.6, 0),
-    ];
-    const spSnowGeo = safeMerge(spSnowParts);
-
-    const imTr = makeForestIM(trunkGeo, spruceTrunkMat, spruces.length, castShadows && gfx.shadowMapSize >= 1024);
-    const imFo = makeForestIM(spFolGeo, foliageMat, spruces.length, castShadows);
-    const imSn = makeForestIM(spSnowGeo, treeSnowMat, spruces.length, false);
-
-    for (let i = 0; i < spruces.length; i++) {
-      const t = spruces[i];
-      pos.set(t.x, t.y - 0.18, t.z);
-      quat.setFromAxisAngle(up, t.rotY);
-      scl.set(t.scale, t.scale, t.scale);
-      mat4.compose(pos, quat, scl);
-      imTr.setMatrixAt(i, mat4);
-      imFo.setMatrixAt(i, mat4);
-      imSn.setMatrixAt(i, mat4);
-      col.setRGB(0.08 * t.tint, 0.21 * t.tint, 0.13 * t.tint);
-      imFo.setColorAt(i, col);
-    }
-    [imTr, imFo, imSn].forEach((im) => {
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-    });
-  }
-
-  // --- Archetype 1: Scots Pine (tall reddish trunk + wide high olive umbrella crown!) ---
-  if (pines.length > 0) {
-    const pTrunkParts = [
-      new THREE.CylinderGeometry(0.16, 0.34, 8.6, 6).translate(0, 4.2, 0),
-      new THREE.CylinderGeometry(0.08, 0.13, 2.2, 5).rotateZ(0.85).translate(0.9, 6.7, 0.1),
-      new THREE.CylinderGeometry(0.07, 0.12, 1.9, 5).rotateZ(-0.78).translate(-0.85, 7.2, -0.2),
-    ];
-    const pTrunkGeo = safeMerge(pTrunkParts);
-
-    const pFolParts = [
-      new THREE.DodecahedronGeometry(2.15, 0).scale(1.25, 0.52, 1.15).translate(0, 8.3, 0),
-      new THREE.DodecahedronGeometry(1.45, 0).scale(1.2, 0.5, 1.1).translate(1.45, 7.45, 0.25),
-      new THREE.DodecahedronGeometry(1.3, 0).scale(1.15, 0.48, 1.05).translate(-1.35, 7.9, -0.3),
-      new THREE.DodecahedronGeometry(1.35, 0).scale(1.1, 0.55, 1.1).translate(0.15, 9.25, 0.1),
-    ];
-    const pFolGeo = safeMerge(pFolParts);
-
-    const pSnowParts = [
-      new THREE.DodecahedronGeometry(1.8, 0).scale(1.18, 0.24, 1.08).translate(0, 8.85, 0),
-      new THREE.DodecahedronGeometry(1.15, 0).scale(1.12, 0.22, 1.0).translate(1.45, 7.92, 0.25),
-      new THREE.DodecahedronGeometry(1.05, 0).scale(1.08, 0.22, 0.96).translate(-1.35, 8.32, -0.3),
-    ];
-    const pSnowGeo = safeMerge(pSnowParts);
-
-    const imTr = makeForestIM(pTrunkGeo, pineBarkMat, pines.length, castShadows && gfx.shadowMapSize >= 1024);
-    const imFo = makeForestIM(pFolGeo, foliageMat, pines.length, castShadows);
-    const imSn = makeForestIM(pSnowGeo, treeSnowMat, pines.length, false);
-
-    for (let i = 0; i < pines.length; i++) {
-      const t = pines[i];
-      pos.set(t.x, t.y - 0.18, t.z);
-      quat.setFromAxisAngle(up, t.rotY);
-      scl.set(t.scale * 1.04, t.scale * 1.08, t.scale * 1.04);
-      mat4.compose(pos, quat, scl);
-      imTr.setMatrixAt(i, mat4);
-      imFo.setMatrixAt(i, mat4);
-      imSn.setMatrixAt(i, mat4);
-      col.setRGB(0.13 * t.tint, 0.24 * t.tint, 0.12 * t.tint);
-      imFo.setColorAt(i, col);
-    }
-    [imTr, imFo, imSn].forEach((im) => {
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-    });
-  }
-
-  // --- Archetype 2: Silver Birch (slender white trunk + airy frosted forked winter crown!) ---
-  if (birches.length > 0) {
-    const bTrunkParts = [
-      new THREE.CylinderGeometry(0.09, 0.21, 7.8, 6).translate(0, 3.8, 0),
-      new THREE.CylinderGeometry(0.045, 0.08, 2.8, 5).rotateZ(0.45).translate(0.55, 6.2, 0.1),
-      new THREE.CylinderGeometry(0.045, 0.075, 2.5, 5).rotateZ(-0.48).translate(-0.5, 5.9, -0.15),
-    ];
-    const bTrunkGeo = safeMerge(bTrunkParts);
-
-    const bBranchParts = [
-      new THREE.CylinderGeometry(0.025, 0.055, 2.4, 4).rotateZ(0.68).rotateY(0.5).translate(0.7, 7.2, 0.25),
-      new THREE.CylinderGeometry(0.025, 0.05, 2.2, 4).rotateZ(-0.62).rotateY(-0.4).translate(-0.65, 7.0, -0.2),
-      new THREE.CylinderGeometry(0.025, 0.048, 2.1, 4).rotateX(0.55).translate(0.05, 7.4, 0.6),
-      new THREE.CylinderGeometry(0.025, 0.048, 2.0, 4).rotateX(-0.58).translate(-0.08, 7.3, -0.58),
-      new THREE.DodecahedronGeometry(1.15, 0).scale(0.95, 0.9, 0.95).translate(0, 7.6, 0),
-    ];
-    const bBranchGeo = safeMerge(bBranchParts);
-
-    const imTr = makeForestIM(bTrunkGeo, birchBarkMat, birches.length, castShadows && gfx.shadowMapSize >= 1024);
-    const imBr = makeForestIM(bBranchGeo, birchTwigMat, birches.length, false);
-
-    for (let i = 0; i < birches.length; i++) {
-      const t = birches[i];
-      pos.set(t.x, t.y - 0.15, t.z);
-      quat.setFromAxisAngle(up, t.rotY);
-      scl.set(t.scale * 0.92, t.scale * 1.12, t.scale * 0.92);
-      mat4.compose(pos, quat, scl);
-      imTr.setMatrixAt(i, mat4);
-      imBr.setMatrixAt(i, mat4);
-      col.setRGB(0.68 * t.tint, 0.74 * t.tint, 0.8 * t.tint);
-      imBr.setColorAt(i, col);
-    }
-    [imTr, imBr].forEach((im) => {
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-    });
-  }
 
   // --- Understory Snow-Laden Shrubs / Bushes along roads & forest edges ---
   const visBushes = world.bushes.filter(
@@ -771,7 +841,7 @@ export function buildEnvironment(
   }
 
   // 5. Instanced Snow-capped Boulders
-  const visRocks = world.rocks.filter((r) => r.tierPriority <= Math.max(0.45, gfx.forestDensity));
+  const visRocks = world.rocks.filter((r) => r.tierPriority <= world.rockDensityLimit);
   if (visRocks.length > 0) {
     const rockGeo = new THREE.DodecahedronGeometry(1, 0);
     const rockMat = makeEnvMat(gfx.materialTier, { color: 0x677280, roughness: 0.94 });
@@ -1467,6 +1537,109 @@ export function buildEnvironment(
         attr.needsUpdate = true;
       }
       void dt;
+    },
+    updateLods: (camPos, drawDistance) => {
+      const lod0Max = drawDistance * 0.55 + 420;
+      const lod1Max = drawDistance + 420;
+      for (let i = 0; i < forestChunks.length; i++) {
+        const ch = forestChunks[i];
+        const d = Math.hypot(ch.cx - camPos.x, ch.cz - camPos.z);
+        if (d <= lod0Max) {
+          ch.lod0.visible = true;
+          ch.lod1.visible = false;
+        } else if (d <= lod1Max) {
+          ch.lod0.visible = false;
+          ch.lod1.visible = true;
+        } else {
+          ch.lod0.visible = false;
+          ch.lod1.visible = false;
+        }
+      }
+    },
+    applySeason: (season) => {
+      const cSnow =
+        season === 'autumn'
+          ? new THREE.Color('#7f6944')
+          : season === 'thaw'
+          ? new THREE.Color('#999e9f')
+          : new THREE.Color('#c2d2e5');
+      const cPacked =
+        season === 'autumn'
+          ? new THREE.Color('#5a4633')
+          : season === 'thaw'
+          ? new THREE.Color('#5c554c')
+          : new THREE.Color('#7a8290');
+      const cRoadEdge =
+        season === 'autumn'
+          ? new THREE.Color('#6f5838')
+          : season === 'thaw'
+          ? new THREE.Color('#797c79')
+          : new THREE.Color('#97a4b6');
+      const cGravel =
+        season === 'autumn'
+          ? new THREE.Color('#5e4934')
+          : season === 'thaw'
+          ? new THREE.Color('#5c4f42')
+          : new THREE.Color('#746558');
+      const cIceEdge =
+        season === 'autumn'
+          ? new THREE.Color('#324d66')
+          : season === 'thaw'
+          ? new THREE.Color('#4d708c')
+          : new THREE.Color('#5f83a0');
+
+      const geo = terrain.mesh.geometry;
+      const posAttr = geo.attributes.position;
+      const colAttr = geo.attributes.color as THREE.BufferAttribute;
+      const arr = colAttr.array as Float32Array;
+      const tmp = new THREE.Color();
+      for (let i = 0; i < posAttr.count; i++) {
+        const x = posAttr.getX(i);
+        const y = posAttr.getY(i);
+        const z = posAttr.getZ(i);
+        const s = world.sampleSurface(x, z);
+        if (s.surface === 'gravel') tmp.copy(cGravel);
+        else if (s.surface === 'ice') tmp.copy(cIceEdge);
+        else if (s.surface === 'packed_snow') {
+          const rb = Math.min(1, s.roadDist / 3.4);
+          if (rb < 0.65) tmp.copy(cPacked).lerp(cRoadEdge, rb / 0.65);
+          else tmp.copy(cRoadEdge).lerp(cSnow, (rb - 0.65) / 0.35);
+        } else {
+          tmp.copy(cSnow);
+          tmp.offsetHSL(0, 0, Math.min(0.035, Math.max(-0.045, y * 0.0014)));
+        }
+        arr[i * 3] = tmp.r;
+        arr[i * 3 + 1] = tmp.g;
+        arr[i * 3 + 2] = tmp.b;
+      }
+      colAttr.needsUpdate = true;
+
+      if ('color' in lakeMat) {
+        (lakeMat as THREE.MeshStandardMaterial).color.setHex(
+          season === 'autumn' ? 0x2c4b66 : season === 'thaw' ? 0x628ba6 : 0x99bdd6
+        );
+      }
+      if ('color' in birchTwigMat) {
+        (birchTwigMat as THREE.MeshStandardMaterial).color.setHex(
+          season === 'autumn' ? 0xd99b26 : season === 'thaw' ? 0x878b8e : 0x87929e
+        );
+      }
+      if ('color' in foliageMat) {
+        (foliageMat as THREE.MeshStandardMaterial).color.setHex(
+          season === 'autumn' ? 0xd4a56a : season === 'thaw' ? 0xdce4e0 : 0xffffff
+        );
+      }
+      const showCaps = season !== 'autumn';
+      for (let i = 0; i < snowCapMeshes.length; i++) {
+        snowCapMeshes[i].visible = showCaps;
+      }
+      if ('color' in treeSnowMat) {
+        (treeSnowMat as THREE.MeshStandardMaterial).color.setHex(
+          season === 'thaw' ? 0x8f98a0 : 0xb6c5d6
+        );
+      }
+      terrain.uniforms.uSparkle.value =
+        season === 'autumn' ? 0 : season === 'thaw' ? gfx.snowSparkle * 0.3 : gfx.snowSparkle;
     },
     dispose: () => {
       for (const d of disposables) d.dispose();

@@ -7,7 +7,9 @@ import {
   Flame,
   Fuel,
   Gauge,
+  Leaf,
   Lightbulb,
+  Link2,
   Map as MapIcon,
   Menu,
   Play,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   RADIO_LABELS,
+  SEASON_LABELS,
   SURFACE_PHYSICS,
   WORLD_LOCATIONS,
 } from '../game/constants';
@@ -52,6 +55,8 @@ interface HudOverlayProps {
   onCycleCamera: () => void;
   onCycleTime: () => void;
   onCycleWeather: () => void;
+  onCycleSeason: () => void;
+  onToggleTrailer: () => void;
   onCycleHud: () => void;
   onToggleMute: () => void;
   onTeleport: (locId: LocationId) => void;
@@ -300,6 +305,48 @@ function FrostOverlay({ level, inCabin }: { level: number; inCabin: boolean }) {
   );
 }
 
+/**
+ * Need for Speed-style peripheral radial speed streaks & subtle edge tunnel darkening (zero backdrop-blur!).
+ */
+const SPEED_LINE_ANGLES = Array.from({ length: 28 }, (_, i) => (i / 28) * Math.PI * 2 + (i % 3) * 0.04);
+
+function SpeedLinesOverlay({ intensity }: { intensity: number }) {
+  if (intensity <= 0.02) return null;
+  const alpha = Math.min(0.85, intensity * 0.9);
+  return (
+    <div
+      className="pointer-events-none fixed inset-0 z-[4]"
+      style={{
+        opacity: alpha,
+        background: `radial-gradient(ellipse at 50% 50%, rgba(10,16,28,0) ${Math.max(42, 68 - intensity * 20)}%, rgba(6,12,22,${0.46 * intensity}) 100%)`,
+      }}
+    >
+      <svg className="h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+        {SPEED_LINE_ANGLES.map((ang, idx) => {
+          const rInner = 34 + (idx % 4) * 5 - intensity * 6;
+          const rOuter = 74;
+          const x1 = 50 + Math.cos(ang) * rInner;
+          const y1 = 50 + Math.sin(ang) * rInner;
+          const x2 = 50 + Math.cos(ang) * rOuter;
+          const y2 = 50 + Math.sin(ang) * rOuter;
+          return (
+            <line
+              key={idx}
+              x1={x1.toFixed(1)}
+              y1={y1.toFixed(1)}
+              x2={x2.toFixed(1)}
+              y2={y2.toFixed(1)}
+              stroke={idx % 5 === 0 ? '#bae6fd' : '#e2e8f0'}
+              strokeWidth={0.14 + (idx % 3) * 0.06}
+              strokeOpacity={0.22 + (idx % 4) * 0.08}
+            />
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 export function HudOverlay({
   hud,
   roads,
@@ -310,6 +357,8 @@ export function HudOverlay({
   onCycleCamera,
   onCycleTime,
   onCycleWeather,
+  onCycleSeason,
+  onToggleTrailer,
   onCycleHud,
   onToggleMute,
   onTeleport,
@@ -318,6 +367,17 @@ export function HudOverlay({
   onTouchChange,
 }: HudOverlayProps) {
   const [mapOpen, setMapOpen] = useState(false);
+  const [autoIsMobile, setAutoIsMobile] = useState(false);
+
+  useEffect(() => {
+    const check = () => {
+      const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      setAutoIsMobile(coarse || window.innerWidth < 820);
+    };
+    check();
+    window.addEventListener('resize', check);
+    return () => window.removeEventListener('resize', check);
+  }, []);
 
   // Toggle full-screen Taiga Map with hotkey G!
   useEffect(() => {
@@ -332,6 +392,8 @@ export function HudOverlay({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [mapOpen]);
+
+  const useMobileHud = hud.mobileHud === 'on' || (hud.mobileHud === 'auto' && autoIsMobile);
 
   const gearLabel = hud.gear === -1 ? 'R' : hud.gear === 0 ? 'N' : String(hud.gear);
   const fuelPct = Math.round((hud.fuelL / Math.max(1, hud.fuelCapacityL)) * 100);
@@ -419,10 +481,162 @@ export function HudOverlay({
     </div>
   );
 
+  // Clean minimalist Mobile HUD mode (only essential free-roam driving mechanics!)
+  if (useMobileHud) {
+    return (
+      <>
+        <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
+        <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />
+
+        <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 select-none">
+          {/* Minimal top bar */}
+          <div className="pointer-events-auto flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={onOpenPause}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-400/25 bg-[#0b1220]/84 text-slate-100"
+                title="Меню"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <button
+                onClick={onCycleCamera}
+                className="flex h-9 items-center gap-1 rounded-lg border border-slate-400/25 bg-[#0b1220]/84 px-2.5 text-[11px] font-semibold text-slate-100"
+              >
+                <Camera className="h-3.5 w-3.5 text-sky-400" />
+                {CAMERA_LABEL[hud.cameraMode]}
+              </button>
+              <button
+                onClick={onOpenBase}
+                className="flex h-9 items-center gap-1 rounded-lg border border-amber-400/45 bg-[#0b1220]/84 px-2.5 text-[11px] font-semibold text-amber-300"
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                Гараж
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => onAction('lights')}
+                className={`flex h-9 w-9 items-center justify-center rounded-lg border ${
+                  hud.lightMode > 0
+                    ? 'border-amber-300 bg-amber-500/25 text-amber-200'
+                    : 'border-slate-400/25 bg-[#0b1220]/84 text-slate-300'
+                }`}
+              >
+                <Lightbulb className="h-4 w-4" />
+              </button>
+              <button
+                onClick={onCycleSeason}
+                className="flex h-9 items-center gap-1 rounded-lg border border-slate-400/25 bg-[#0b1220]/84 px-2 text-[11px] font-semibold text-emerald-300"
+              >
+                <Leaf className="h-3.5 w-3.5" />
+                {SEASON_LABELS[hud.season]}
+              </button>
+              <button
+                onPointerDown={() => onTouchChange({ winch: true })}
+                onPointerUp={() => onTouchChange({ winch: false })}
+                onPointerCancel={() => onTouchChange({ winch: false })}
+                className={`flex h-9 items-center rounded-lg border px-2.5 text-[11px] font-bold ${
+                  hud.winchActive
+                    ? 'border-amber-400 bg-amber-500 text-slate-950'
+                    : 'border-slate-400/25 bg-[#0b1220]/84 text-amber-300'
+                }`}
+              >
+                F
+              </button>
+            </div>
+          </div>
+
+          {/* Center minimal toast / stalled button */}
+          <div className="flex flex-col items-center gap-1.5 self-center">
+            {hud.stalled && (
+              <button
+                onClick={() => onAction('engine')}
+                className="pointer-events-auto flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Завести двигатель
+              </button>
+            )}
+            {hud.toast && (
+              <div className="rounded-lg border border-slate-400/30 bg-[#0b1220]/90 px-3 py-1 text-xs font-medium text-white">
+                {hud.toast.text}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom touch controls + compact speed/gear readout */}
+          <div className="flex items-end justify-between gap-2">
+            {/* Left steer pads */}
+            <div className="pointer-events-auto flex items-center gap-2">
+              <button
+                onPointerDown={() => onTouchChange({ steer: -1 })}
+                onPointerUp={() => onTouchChange({ steer: 0 })}
+                onPointerCancel={() => onTouchChange({ steer: 0 })}
+                className="flex h-16 w-16 items-center justify-center rounded-xl border border-slate-400/35 bg-[#0b1220]/82 text-2xl font-bold text-white active:bg-amber-500 active:text-slate-950"
+              >
+                ◀
+              </button>
+              <button
+                onPointerDown={() => onTouchChange({ steer: 1 })}
+                onPointerUp={() => onTouchChange({ steer: 0 })}
+                onPointerCancel={() => onTouchChange({ steer: 0 })}
+                className="flex h-16 w-16 items-center justify-center rounded-xl border border-slate-400/35 bg-[#0b1220]/82 text-2xl font-bold text-white active:bg-amber-500 active:text-slate-950"
+              >
+                ▶
+              </button>
+            </div>
+
+            {/* Minimal speed & gear badge */}
+            <div className="flex items-baseline gap-2 rounded-xl border border-slate-400/22 bg-[#0b1220]/82 px-3 py-1.5 tabular-nums">
+              <span className="font-display text-2xl font-bold leading-none text-white">
+                {hud.speedKmh}
+              </span>
+              <span className="text-[10px] text-slate-400">км/ч</span>
+              <span className="font-display text-lg font-bold leading-none text-amber-400">
+                {gearLabel}
+              </span>
+            </div>
+
+            {/* Right pedals */}
+            <div className="pointer-events-auto flex items-end gap-1.5">
+              <button
+                onPointerDown={() => onTouchChange({ brake: 1 })}
+                onPointerUp={() => onTouchChange({ brake: 0 })}
+                onPointerCancel={() => onTouchChange({ brake: 0 })}
+                className="flex h-14 w-13 items-center justify-center rounded-xl border border-rose-400/45 bg-[#0b1220]/82 text-[11px] font-bold text-rose-300 active:bg-rose-600 active:text-white"
+              >
+                ТОРМ
+              </button>
+              <button
+                onPointerDown={() => onTouchChange({ handbrake: true })}
+                onPointerUp={() => onTouchChange({ handbrake: false })}
+                onPointerCancel={() => onTouchChange({ handbrake: false })}
+                className="flex h-12 w-12 items-center justify-center rounded-xl border border-sky-400/40 bg-[#0b1220]/82 text-[10px] font-bold text-sky-300 active:bg-sky-500 active:text-slate-950"
+              >
+                РУЧ
+              </button>
+              <button
+                onPointerDown={() => onTouchChange({ throttle: 1 })}
+                onPointerUp={() => onTouchChange({ throttle: 0 })}
+                onPointerCancel={() => onTouchChange({ throttle: 0 })}
+                className="flex h-18 w-16 items-center justify-center rounded-xl border border-amber-400/55 bg-[#0b1220]/82 text-sm font-bold text-amber-300 active:bg-amber-500 active:text-slate-950"
+              >
+                ГАЗ
+              </button>
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  }
+
   // Cockpit-only HUD mode
   if (hud.hudMode === 'cockpit') {
     return (
       <>
+        <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
         <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3">
           <div className="flex items-start justify-between">
@@ -469,6 +683,7 @@ export function HudOverlay({
 
   return (
     <>
+      <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
       <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />
 
       <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-4">
@@ -511,6 +726,15 @@ export function HudOverlay({
               >
                 <CloudSnow className="h-3.5 w-3.5 text-sky-300" />
                 {WEATHER_LABEL[hud.weather]}
+              </button>
+
+              <button
+                onClick={onCycleSeason}
+                className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/82 px-2.5 text-xs font-medium text-emerald-200 hover:border-emerald-400/60"
+                title="Сезон (Зима / Оттепель / Осень)"
+              >
+                <Leaf className="h-3.5 w-3.5 text-emerald-400" />
+                {SEASON_LABELS[hud.season]}
               </button>
 
               <button
@@ -711,6 +935,18 @@ export function HudOverlay({
                 >
                   <Lightbulb className="h-3 w-3" />
                   {hud.lightMode === 2 ? 'ДАЛ' : hud.lightMode === 1 ? 'БЛЖ' : 'ВЫКЛ'}
+                </button>
+                <button
+                  onClick={onToggleTrailer}
+                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${
+                    hud.trailerAttached
+                      ? 'border-amber-400 bg-amber-500 text-slate-950'
+                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                  }`}
+                  title="Прицепить / отцепить прицеп (Y)"
+                >
+                  <Link2 className="h-3 w-3" />
+                  Прицеп (Y)
                 </button>
                 <button
                   onClick={() => setMapOpen(true)}

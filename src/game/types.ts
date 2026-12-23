@@ -1,4 +1,6 @@
-export type VehicleId = 'niva' | 'zhiguli' | 'buhanka' | 'uaz469';
+export type VehicleId = 'niva' | 'zhiguli' | 'buhanka' | 'uaz469' | 'zil131' | 'kamaz4310';
+
+export type SeasonType = 'winter' | 'thaw' | 'autumn';
 
 export type UpgradeId =
   | 'chains'
@@ -55,6 +57,7 @@ export type TimeOfDay =
 export type WeatherType = 'clear' | 'snow' | 'blizzard' | 'fog' | 'diamond_dust';
 export type CameraMode = 'chase_far' | 'chase_near' | 'hood' | 'cockpit' | 'orbit';
 export type HudMode = 'full' | 'minimal' | 'cockpit';
+export type MobileHudMode = 'auto' | 'on' | 'off';
 export type GearboxMode = 'manual' | 'auto';
 export type LightMode = 0 | 1 | 2; // 0=off, 1=low beam, 2=high beam + lightbar
 export type SurfaceType = 'packed_snow' | 'deep_snow' | 'ice' | 'gravel';
@@ -85,7 +88,7 @@ export interface GraphicsSettings {
   trackMode: TrackMode;
   snowSparkle: number; // 0 .. 1
   forestDensity: number; // 0.3 .. 1.2
-  drawDistance: number; // 150 .. 720
+  drawDistance: number; // 150 .. 1200
   snowParticles: number; // 0 .. 4500
   sprayParticles: number; // 0 .. 520
   bloom: boolean;
@@ -182,8 +185,13 @@ export interface SaveState {
   physics: PhysicsSettings;
   audio: AudioSettings;
   hudMode: HudMode;
+  mobileHud: 'auto' | 'on' | 'off';
   timeOfDay: TimeOfDay;
   weather: WeatherType;
+  season: SeasonType;
+  dynamicTime: boolean;
+  dynamicWeather: boolean;
+  trailerAttached: boolean;
 }
 
 export interface VehicleSpec {
@@ -220,6 +228,12 @@ export interface VehicleSpec {
   bodyWidth: number;
   bodyHeight: number;
   maxCargoSlots: number;
+  isDiesel: boolean;
+  steeringResponse: number; // rad/s feel multiplier
+  brakeForceN: number; // total base braking capacity
+  frontBrakeBias: number; // 0.5 .. 0.72
+  aeroDragCoeff: number;
+  hitchOffsetZ: number; // rear hitch point behind origin
 }
 
 export interface DroppedCargoSnapshot {
@@ -285,8 +299,15 @@ export interface HudSnapshot {
   completedDeliveries: number;
   cameraMode: CameraMode;
   hudMode: HudMode;
+  mobileHud: 'auto' | 'on' | 'off';
   timeOfDay: TimeOfDay;
   weather: WeatherType;
+  season: SeasonType;
+  dynamicTime: boolean;
+  dynamicWeather: boolean;
+  trailerAttached: boolean;
+  trailerAngleDeg: number;
+  speedFxIntensity: number; // 0..1 NFS speed effects
   isSoftwareGl: boolean;
   gpuName: string;
   toast: { text: string; tone: 'info' | 'warn' | 'good' | 'bad' } | null;

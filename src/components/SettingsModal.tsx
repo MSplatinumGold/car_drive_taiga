@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { Sliders, Volume2, X } from 'lucide-react';
-import { PRESET_LABELS } from '../game/constants';
+import { PRESET_LABELS, SEASON_LABELS } from '../game/constants';
 import type {
   AudioSettings,
   GraphicsPresetId,
   GraphicsSettings,
+  MobileHudMode,
   PhysicsSettings,
   SaveState,
+  SeasonType,
   TimeOfDay,
   TrackMode,
   WeatherType,
@@ -24,6 +26,10 @@ interface SettingsModalProps {
   onChangeAudio: (next: AudioSettings) => void;
   onChangeTime: (t: TimeOfDay) => void;
   onChangeWeather: (w: WeatherType) => void;
+  onChangeSeason: (s: SeasonType) => void;
+  onChangeDynamicTime: (v: boolean) => void;
+  onChangeDynamicWeather: (v: boolean) => void;
+  onChangeMobileHud: (m: MobileHudMode) => void;
   onTow: () => void;
 }
 
@@ -41,6 +47,10 @@ export function SettingsModal({
   onChangeAudio,
   onChangeTime,
   onChangeWeather,
+  onChangeSeason,
+  onChangeDynamicTime,
+  onChangeDynamicWeather,
+  onChangeMobileHud,
   onTow,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<Tab>('graphics');
@@ -165,8 +175,8 @@ export function SettingsModal({
                   <input
                     type="range"
                     min={150}
-                    max={680}
-                    step={20}
+                    max={1200}
+                    step={25}
                     value={g.drawDistance}
                     onChange={(e) => updateG('drawDistance', Number(e.target.value))}
                     className="taiga-range"
@@ -455,6 +465,9 @@ export function SettingsModal({
                   <span>G — большая карта и телепорт</span>
                   <span>B — гараж и тюнинг (везде)</span>
                   <span>C — камера (салон с зеркалом)</span>
+                  <span>Y — прицепить / отцепить прицеп</span>
+                  <span>Мышь (зажать) — свободный обзор</span>
+                  <span>Колёсико / щипок — приблизить камеру</span>
                   <span>K — канистра · Tab — режим HUD</span>
                 </div>
               </div>
@@ -520,6 +533,71 @@ export function SettingsModal({
                       className={`cursor-pointer rounded-lg border py-2 text-xs font-semibold ${
                         save.weather === id
                           ? 'border-sky-400 bg-sky-500 text-slate-950'
+                          : 'border-slate-400/20 bg-[#131d31] text-slate-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-2 text-xs font-semibold text-slate-300">Сезон</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['winter', 'thaw', 'autumn'] as SeasonType[]).map((s) => (
+                    <button
+                      key={s}
+                      onClick={() => onChangeSeason(s)}
+                      className={`cursor-pointer rounded-lg border py-2 text-xs font-semibold ${
+                        save.season === s
+                          ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                          : 'border-slate-400/20 bg-[#131d31] text-slate-200'
+                      }`}
+                    >
+                      {SEASON_LABELS[s]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-4 rounded-xl border border-slate-400/15 bg-[#131d31] p-3.5 text-xs">
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={save.dynamicTime}
+                    onChange={(e) => onChangeDynamicTime(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  <span>Авто-смена суток</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={save.dynamicWeather}
+                    onChange={(e) => onChangeDynamicWeather(e.target.checked)}
+                    className="accent-sky-500"
+                  />
+                  <span>Динамическая погода</span>
+                </label>
+              </div>
+
+              <div>
+                <div className="mb-2 text-xs font-semibold text-slate-300">Интерфейс управления</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['auto', 'Авто'],
+                      ['on', 'Телефон'],
+                      ['off', 'ПК'],
+                    ] as Array<[MobileHudMode, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => onChangeMobileHud(id)}
+                      className={`cursor-pointer rounded-lg border py-2 text-xs font-semibold ${
+                        save.mobileHud === id
+                          ? 'border-amber-400 bg-amber-500 text-slate-950'
                           : 'border-slate-400/20 bg-[#131d31] text-slate-200'
                       }`}
                     >

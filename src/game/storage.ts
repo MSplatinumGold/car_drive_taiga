@@ -75,7 +75,9 @@ export function loadSaveState(
     const validVehicle: VehicleId =
       parsed.activeVehicle === 'zhiguli' ||
       parsed.activeVehicle === 'uaz469' ||
-      parsed.activeVehicle === 'buhanka'
+      parsed.activeVehicle === 'buhanka' ||
+      parsed.activeVehicle === 'zil131' ||
+      parsed.activeVehicle === 'kamaz4310'
         ? parsed.activeVehicle
         : 'niva';
 
@@ -88,10 +90,16 @@ export function loadSaveState(
         zhiguli: mergeVehicle('zhiguli'),
         uaz469: mergeVehicle('uaz469'),
         buhanka: mergeVehicle('buhanka'),
+        zil131: mergeVehicle('zil131'),
+        kamaz4310: mergeVehicle('kamaz4310'),
       },
       graphics: {
         ...presetBase,
         ...(gSrc ?? {}),
+        drawDistance:
+          typeof gSrc?.drawDistance === 'number' && Number.isFinite(gSrc.drawDistance)
+            ? Math.max(150, Math.min(1200, Math.round(gSrc.drawDistance)))
+            : presetBase.drawDistance,
         fpsLimit:
           typeof gSrc?.fpsLimit === 'number' && Number.isFinite(gSrc.fpsLimit)
             ? gSrc.fpsLimit <= 0
@@ -105,6 +113,10 @@ export function loadSaveState(
         parsed.hudMode === 'minimal' || parsed.hudMode === 'cockpit'
           ? parsed.hudMode
           : 'full',
+      mobileHud:
+        parsed.mobileHud === 'on' || parsed.mobileHud === 'off'
+          ? parsed.mobileHud
+          : 'auto',
       timeOfDay:
         parsed.timeOfDay === 'morning' ||
         parsed.timeOfDay === 'day' ||
@@ -123,6 +135,13 @@ export function loadSaveState(
         parsed.weather === 'diamond_dust'
           ? parsed.weather
           : 'snow',
+      season:
+        parsed.season === 'thaw' || parsed.season === 'autumn'
+          ? parsed.season
+          : 'winter',
+      dynamicTime: parsed.dynamicTime === true,
+      dynamicWeather: parsed.dynamicWeather === true,
+      trailerAttached: parsed.trailerAttached === true,
     };
   } catch {
     return fallback;

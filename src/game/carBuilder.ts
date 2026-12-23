@@ -246,7 +246,10 @@ export function buildCarRig(
   const isNiva = vehicleId === 'niva';
   const isUaz = vehicleId === 'uaz469';
   const isBuhanka = vehicleId === 'buhanka';
-  const hasRoundLights = isNiva || isUaz || isBuhanka;
+  const isZil = vehicleId === 'zil131';
+  const isKamaz = vehicleId === 'kamaz4310';
+  const isTruck = isZil || isKamaz;
+  const hasRoundLights = isNiva || isUaz || isBuhanka || isZil;
   const hasRearSpare = isNiva || isUaz || isBuhanka;
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -261,17 +264,18 @@ export function buildCarRig(
   // --- Shared Proportions (grounded right over wheels, ZERO floating gap!) ---
   const W = spec.bodyWidth;
   const halfW = W * 0.5;
-  const floorY = 0.04; // bottom of rocker sills sits nicely between wheel axles
-  const beltY = isBuhanka ? 0.88 : isUaz ? 0.78 : isNiva ? 0.68 : 0.58;
-  const roofY = isBuhanka ? 1.72 : isUaz ? 1.56 : isNiva ? 1.38 : 1.18;
-  const frontZ = isBuhanka ? 2.12 : isUaz ? 1.92 : isNiva ? 1.82 : 2.02;
-  const rearZ = isBuhanka ? -2.14 : isUaz ? -1.96 : isNiva ? -1.82 : -2.02;
-  const cowlZ = isBuhanka ? 1.96 : isUaz ? 0.74 : isNiva ? 0.78 : 0.84;
-  const roofFrontZ = isBuhanka ? 1.74 : isUaz ? 0.44 : 0.24;
-  const roofRearZ = isBuhanka ? -1.96 : isUaz ? -1.78 : isNiva ? -1.56 : -0.96;
-  const rearGlassBottomZ = isBuhanka ? -2.1 : isUaz ? -1.9 : isNiva ? -1.78 : -1.3;
+  const floorY = isKamaz ? 0.14 : isZil ? 0.1 : 0.04;
+  const beltY = isKamaz ? 1.24 : isZil ? 1.06 : isBuhanka ? 0.88 : isUaz ? 0.78 : isNiva ? 0.68 : 0.58;
+  const roofY = isKamaz ? 2.34 : isZil ? 1.98 : isBuhanka ? 1.72 : isUaz ? 1.56 : isNiva ? 1.38 : 1.18;
+  const frontZ = isKamaz ? 3.24 : isZil ? 2.98 : isBuhanka ? 2.12 : isUaz ? 1.92 : isNiva ? 1.82 : 2.02;
+  const rearZ = isKamaz ? -3.32 : isZil ? -3.02 : isBuhanka ? -2.14 : isUaz ? -1.96 : isNiva ? -1.82 : -2.02;
+  const cowlZ = isKamaz ? 3.04 : isZil ? 1.64 : isBuhanka ? 1.96 : isUaz ? 0.74 : isNiva ? 0.78 : 0.84;
+  const roofFrontZ = isKamaz ? 2.86 : isZil ? 1.36 : isBuhanka ? 1.74 : isUaz ? 0.44 : 0.24;
+  const roofRearZ = isKamaz ? 1.24 : isZil ? 0.16 : isBuhanka ? -1.96 : isUaz ? -1.78 : isNiva ? -1.56 : -0.96;
+  const rearGlassBottomZ = isKamaz ? 1.2 : isZil ? 0.14 : isBuhanka ? -2.1 : isUaz ? -1.9 : isNiva ? -1.78 : -1.3;
   const frontMidZ = (frontZ + cowlZ) * 0.5;
   const frontLen = Math.max(0.24, frontZ - cowlZ);
+  const driverX = isTruck ? halfW * 0.52 : 0.33;
 
   // Materials
   const paintMat = track(
@@ -383,51 +387,179 @@ export function buildCarRig(
     strutMeshes.push(st);
   }
 
-  // 2. Front engine bay / sculpted hood section (or flat cab-over nose for Buhanka!)
-  if (isBuhanka) {
-    // Classic rounded bread-loaf flat nose below windshield
-    addDeformableBox(W, beltY - floorY, 0.34, 0, (beltY + floorY) * 0.5, frontZ - 0.14, paintMat, 5, 3, 2);
-    // Horizontal signature Buhanka chrome/ribbed nose crease
+  // 2. Front engine bay / sculpted hood section (or flat cab-over nose for Buhanka / KamAZ!)
+  if (isBuhanka || isKamaz) {
+    // Classic rounded bread-loaf or tall KamAZ cab-over flat nose below windshield
+    const noseDepth = isKamaz ? 0.42 : 0.34;
+    addDeformableBox(W, beltY - floorY, noseDepth, 0, (beltY + floorY) * 0.5, frontZ - noseDepth * 0.45, paintMat, 5, 3, 2);
     const noseLip = new THREE.Mesh(
-      track(new THREE.BoxGeometry(W + 0.02, 0.055, 0.06)),
+      track(new THREE.BoxGeometry(W + 0.02, isKamaz ? 0.09 : 0.055, 0.07)),
       darkTrimMat
     );
-    noseLip.position.set(0, beltY - 0.08, frontZ + 0.02);
+    noseLip.position.set(0, beltY - (isKamaz ? 0.14 : 0.08), frontZ + 0.02);
     bodyGroup.add(noseLip);
+    if (isKamaz) {
+      // Distinctive KamAZ step pods & heavy lower cab bumper guard
+      const stepMat = darkTrimMat;
+      for (const sx of [-1, 1]) {
+        const step = new THREE.Mesh(track(new THREE.BoxGeometry(0.18, 0.06, 0.52)), stepMat);
+        step.position.set(sx * (halfW - 0.04), floorY + 0.06, 2.52);
+        bodyGroup.add(step);
+      }
+    }
   } else {
-    addDeformableBox(W, beltY - floorY - 0.02, frontLen, 0, (beltY + floorY) * 0.5, frontMidZ, paintMat, 5, 3, 5);
+    const hoodW = isZil ? W * 0.58 : W;
+    addDeformableBox(hoodW, beltY - floorY - 0.02, frontLen, 0, (beltY + floorY) * 0.5, frontMidZ, paintMat, 5, 3, 5);
 
     // Slightly domed hood top plate
     const hoodTop = new THREE.Mesh(
-      track(new THREE.BoxGeometry(W - 0.18, 0.055, frontLen - 0.16)),
+      track(new THREE.BoxGeometry(hoodW - 0.14, isZil ? 0.09 : 0.055, frontLen - 0.12)),
       paintMat
     );
-    hoodTop.position.set(0, beltY + 0.015, frontMidZ - 0.02);
-    hoodTop.rotation.x = isUaz ? 0.02 : 0.035;
+    hoodTop.position.set(0, beltY + (isZil ? 0.04 : 0.015), frontMidZ - 0.02);
+    hoodTop.rotation.x = isUaz ? 0.02 : isZil ? 0.045 : 0.035;
     hoodTop.castShadow = castShadows;
     bodyGroup.add(hoodTop);
 
-    // Classic Soviet hood air vents (flush, NOT a chunky box!)
+    // Classic Soviet hood air vents
     const ventBar = new THREE.Mesh(
-      track(new THREE.BoxGeometry(isUaz ? 0.56 : 0.46, 0.018, 0.14)),
+      track(new THREE.BoxGeometry(isZil ? 0.62 : isUaz ? 0.56 : 0.46, 0.02, 0.16)),
       darkTrimMat
     );
-    ventBar.position.set(0, beltY + 0.045, cowlZ + 0.14);
+    ventBar.position.set(0, beltY + (isZil ? 0.08 : 0.045), cowlZ + 0.16);
     bodyGroup.add(ventBar);
 
-    if (isUaz) {
-      // Iconic UAZ-469 military hood tie-downs & recessed top rib
-      const rib = new THREE.Mesh(track(new THREE.BoxGeometry(0.18, 0.03, frontLen - 0.24)), paintMat);
-      rib.position.set(0, beltY + 0.045, frontMidZ);
+    if (isUaz || isZil) {
+      const rib = new THREE.Mesh(track(new THREE.BoxGeometry(isZil ? 0.24 : 0.18, 0.035, frontLen - 0.22)), paintMat);
+      rib.position.set(0, beltY + (isZil ? 0.09 : 0.045), frontMidZ);
       bodyGroup.add(rib);
+    }
+
+    if (isZil) {
+      // Iconic wide ZIL-131 military flared front fenders over front wheels!
+      for (const sx of [-1, 1]) {
+        const fenderTop = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.52, 0.12, frontLen - 0.08)),
+          paintMat
+        );
+        fenderTop.position.set(sx * (halfW - 0.26), beltY - 0.26, frontMidZ - 0.02);
+        fenderTop.castShadow = castShadows;
+        bodyGroup.add(fenderTop);
+        const fenderLip = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.09, 0.34, frontLen - 0.12)),
+          paintMat
+        );
+        fenderLip.position.set(sx * (halfW - 0.04), beltY - 0.4, frontMidZ - 0.02);
+        bodyGroup.add(fenderLip);
+      }
     }
   }
 
-  // 3. Rear trunk / cargo bay lower tub (completely open cabin above beltY!)
-  const rearTubFrontZ = isBuhanka ? rearGlassBottomZ + 0.16 : isUaz ? -1.68 : isNiva ? rearGlassBottomZ + 0.25 : -1.15;
-  const rearLen = Math.max(0.24, rearTubFrontZ - rearZ);
-  const rearMidZ = (rearTubFrontZ + rearZ) * 0.5;
-  addDeformableBox(W, beltY - floorY, rearLen, 0, (beltY + floorY) * 0.5, rearMidZ, paintMat, 4, 3, 4);
+  // 3. Rear trunk / cargo bay lower tub (or full Soviet wooden flatbed bed for trucks!)
+  const rearTubFrontZ = isKamaz ? 1.18 : isZil ? 0.12 : isBuhanka ? rearGlassBottomZ + 0.16 : isUaz ? -1.68 : isNiva ? rearGlassBottomZ + 0.25 : -1.15;
+  if (isTruck) {
+    // Solid steel ladder frame rails spanning under cab & cargo bed
+    const bedFrontZ = rearTubFrontZ - 0.12;
+    const bedLen = bedFrontZ - rearZ;
+    const bedMidZ = (bedFrontZ + rearZ) * 0.5;
+    const bedY = isKamaz ? 0.86 : 0.72;
+    const woodMat = track(
+      makeMat(tier, {
+        color: isKamaz ? 0x5c4734 : 0x4b5336,
+        map: tex.woodAlbedo,
+        roughness: 0.9,
+        envMapIntensity: 0.08,
+      })
+    );
+    const frameRailGeo = track(new THREE.BoxGeometry(0.14, 0.22, frontZ - rearZ - 0.35));
+    for (const sx of [-0.46, 0.46]) {
+      const rail = new THREE.Mesh(frameRailGeo, underMat);
+      rail.position.set(sx, floorY + 0.18, (frontZ + rearZ) * 0.5);
+      rail.castShadow = castShadows;
+      bodyGroup.add(rail);
+    }
+    // Flatbed floor deck
+    const deck = new THREE.Mesh(
+      track(new THREE.BoxGeometry(W + 0.04, 0.12, bedLen)),
+      woodMat
+    );
+    deck.position.set(0, bedY, bedMidZ);
+    deck.castShadow = castShadows;
+    deck.receiveShadow = castShadows;
+    bodyGroup.add(deck);
+    // Side slatted wooden cargo walls + steel corner stakes
+    const wallH = isKamaz ? 0.88 : 0.74;
+    for (const sx of [-1, 1]) {
+      const sideWall = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.08, wallH, bedLen - 0.04)),
+        woodMat
+      );
+      sideWall.position.set(sx * (halfW - 0.02), bedY + wallH * 0.5 + 0.06, bedMidZ);
+      sideWall.castShadow = castShadows;
+      sideWall.receiveShadow = castShadows;
+      bodyGroup.add(sideWall);
+      // 4 dark metal vertical stakes along each side
+      for (let st = 0; st < 4; st++) {
+        const sz = bedFrontZ - 0.1 - (st / 3) * (bedLen - 0.2);
+        const stake = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.11, wallH + 0.14, 0.08)),
+          darkTrimMat
+        );
+        stake.position.set(sx * (halfW + 0.01), bedY + wallH * 0.5 + 0.08, sz);
+        bodyGroup.add(stake);
+      }
+      // Side steel diesel fuel tank & toolbox under bed
+      const tank = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.46, 0.36, isKamaz ? 1.1 : 0.86)),
+        underMat
+      );
+      tank.position.set(sx * (halfW - 0.28), floorY + 0.28, isKamaz ? 0.45 : -0.15);
+      bodyGroup.add(tank);
+    }
+    // Front bulkhead (tall headboard behind cab) + rear tailgate
+    const headBoard = new THREE.Mesh(
+      track(new THREE.BoxGeometry(W + 0.04, wallH + 0.36, 0.1)),
+      woodMat
+    );
+    headBoard.position.set(0, bedY + (wallH + 0.36) * 0.5 + 0.06, bedFrontZ - 0.04);
+    headBoard.castShadow = castShadows;
+    bodyGroup.add(headBoard);
+    const tailGate = new THREE.Mesh(
+      track(new THREE.BoxGeometry(W + 0.04, wallH, 0.09)),
+      woodMat
+    );
+    tailGate.position.set(0, bedY + wallH * 0.5 + 0.06, rearZ + 0.04);
+    tailGate.castShadow = castShadows;
+    bodyGroup.add(tailGate);
+    // Strapped expedition cargo load inside bed (spare tire + wooden supply crate + tarp roll)
+    const bedSpare = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(spec.wheelRadius * 0.92, spec.wheelRadius * 0.92, spec.wheelWidth, 16)),
+      track(makeMat(tier, { color: 0x1e2228, map: tex.tireAlbedo, roughness: 0.92 }))
+    );
+    bedSpare.position.set(0.32, bedY + 0.24, bedFrontZ - 0.62);
+    bedSpare.castShadow = castShadows;
+    bodyGroup.add(bedSpare);
+    const crate1 = buildCargoMesh('crate', tier, tex);
+    crate1.scale.setScalar(1.85);
+    crate1.position.set(-0.42, bedY + 0.34, bedMidZ - 0.15);
+    bodyGroup.add(crate1);
+    const barrel1 = buildCargoMesh('barrel', tier, tex);
+    barrel1.scale.setScalar(1.6);
+    barrel1.position.set(0.55, bedY + 0.38, rearZ + 0.95);
+    bodyGroup.add(barrel1);
+    // Closed rear wall of truck cab
+    const cabBack = new THREE.Mesh(
+      track(new THREE.BoxGeometry(W - 0.08, beltY - floorY + 0.04, 0.12)),
+      paintMat
+    );
+    cabBack.position.set(0, (beltY + floorY) * 0.5, rearTubFrontZ);
+    cabBack.castShadow = castShadows;
+    bodyGroup.add(cabBack);
+  } else {
+    const rearLen = Math.max(0.24, rearTubFrontZ - rearZ);
+    const rearMidZ = (rearTubFrontZ + rearZ) * 0.5;
+    addDeformableBox(W, beltY - floorY, rearLen, 0, (beltY + floorY) * 0.5, rearMidZ, paintMat, 4, 3, 4);
+  }
 
   // 4. Lower cabin doors (left & right walls — HOLLOW INSIDE so driver sits in open air!)
   const doorLen = cowlZ - rearTubFrontZ + 0.04;
@@ -448,28 +580,31 @@ export function buildCarRig(
       5
     );
 
-    // Classic side chrome molding strip
-    const strip = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.025, 0.032, frontZ - rearZ - 0.18)),
-      chromeMat
-    );
-    strip.position.set(sx * (halfW + 0.01), beltY - 0.14, (frontZ + rearZ) * 0.5);
-    bodyGroup.add(strip);
+    // Classic side chrome molding strip (cars only)
+    if (!isTruck) {
+      const strip = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.025, 0.032, frontZ - rearZ - 0.18)),
+        chromeMat
+      );
+      strip.position.set(sx * (halfW + 0.01), beltY - 0.14, (frontZ + rearZ) * 0.5);
+      bodyGroup.add(strip);
+    }
 
     // Door handle
     const handle = new THREE.Mesh(
       track(new THREE.BoxGeometry(0.032, 0.032, 0.15)),
       darkTrimMat
     );
-    handle.position.set(sx * (halfW + 0.014), beltY - 0.06, isNiva ? -0.15 : 0.05);
+    handle.position.set(sx * (halfW + 0.014), beltY - 0.08, isKamaz ? 1.88 : isZil ? 0.62 : isNiva ? -0.15 : 0.05);
     bodyGroup.add(handle);
 
     // Black rocker sill strip
+    const sillLen = isTruck ? doorLen : frontZ - rearZ - 0.24;
     const sill = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.09, 0.12, frontZ - rearZ - 0.24)),
+      track(new THREE.BoxGeometry(0.09, 0.12, sillLen)),
       darkTrimMat
     );
-    sill.position.set(sx * (halfW - 0.02), floorY + 0.02, (frontZ + rearZ) * 0.5);
+    sill.position.set(sx * (halfW - 0.02), floorY + 0.02, isTruck ? doorMidZ : (frontZ + rearZ) * 0.5);
     bodyGroup.add(sill);
 
     // Rubber mudflaps behind each wheel
@@ -503,29 +638,31 @@ export function buildCarRig(
   }
 
   // Interior seats (visible through clear glass!)
-  const seatBaseZ = isBuhanka ? 1.18 : -0.08;
+  const seatBaseZ = isKamaz ? 1.98 : isZil ? 0.56 : isBuhanka ? 1.18 : -0.08;
   const seatGeo = track(new THREE.BoxGeometry(0.46, 0.48, 0.12));
   const cushionGeo = track(new THREE.BoxGeometry(0.46, 0.12, 0.44));
-  for (const sx of [-0.36, 0.36]) {
+  for (const sx of [-driverX, driverX]) {
     const back = new THREE.Mesh(seatGeo, interiorMat);
-    back.position.set(sx, floorY + 0.44, seatBaseZ);
+    back.position.set(sx, floorY + (isTruck ? 0.62 : 0.44), seatBaseZ);
     back.rotation.x = -0.15;
     bodyGroup.add(back);
     const cush = new THREE.Mesh(cushionGeo, interiorMat);
-    cush.position.set(sx, floorY + 0.2, seatBaseZ + 0.2);
+    cush.position.set(sx, floorY + (isTruck ? 0.36 : 0.2), seatBaseZ + 0.2);
     bodyGroup.add(cush);
   }
-  // Rear bench seat (two rows inside Buhanka van!)
-  const bench = new THREE.Mesh(
-    track(new THREE.BoxGeometry(W - 0.28, 0.44, 0.16)),
-    interiorMat
-  );
-  bench.position.set(0, floorY + 0.42, isBuhanka ? -0.42 : isUaz ? -0.88 : isNiva ? -0.92 : -0.78);
-  bodyGroup.add(bench);
-  if (isBuhanka) {
-    const bench2 = bench.clone();
-    bench2.position.z = -1.35;
-    bodyGroup.add(bench2);
+  // Rear bench seat (cars only; two rows inside Buhanka van!)
+  if (!isTruck) {
+    const bench = new THREE.Mesh(
+      track(new THREE.BoxGeometry(W - 0.28, 0.44, 0.16)),
+      interiorMat
+    );
+    bench.position.set(0, floorY + 0.42, isBuhanka ? -0.42 : isUaz ? -0.88 : isNiva ? -0.92 : -0.78);
+    bodyGroup.add(bench);
+    if (isBuhanka) {
+      const bench2 = bench.clone();
+      bench2.position.z = -1.35;
+      bodyGroup.add(bench2);
+    }
   }
 
   // 5. Roof panel + interior headliner + REAL slender A/B/C pillars!
@@ -550,7 +687,7 @@ export function buildCarRig(
   bodyGroup.add(roofInner);
 
   // Pillars framing genuine open windows!
-  const pThick = isBuhanka ? 0.085 : 0.065;
+  const pThick = isTruck ? 0.095 : isBuhanka ? 0.085 : 0.065;
   for (const sx of [-1, 1]) {
     // A-pillar (front windshield frame)
     bodyGroup.add(
@@ -561,36 +698,42 @@ export function buildCarRig(
         paintMat
       )
     );
-    // B-pillar (door frame center)
-    const bz = isBuhanka ? 0.85 : isUaz ? -0.25 : isNiva ? -0.45 : -0.25;
-    bodyGroup.add(
-      createPillar(
-        new THREE.Vector3(sx * (halfW - 0.05), beltY, bz),
-        new THREE.Vector3(sx * (roofW * 0.5 - 0.03), roofY - 0.01, bz),
-        pThick * 0.92,
-        paintMat
-      )
-    );
-    if (isBuhanka) {
-      // Extra middle pillars for classic Buhanka 3-bay van windows!
-      for (const vz of [-0.15, -1.12]) {
-        bodyGroup.add(
-          createPillar(
-            new THREE.Vector3(sx * (halfW - 0.05), beltY, vz),
-            new THREE.Vector3(sx * (roofW * 0.5 - 0.03), roofY - 0.01, vz),
-            pThick * 0.95,
-            paintMat
-          )
-        );
-      }
-      // Classic center divider bar in split Buhanka windshield
-      const splitBar = new THREE.Mesh(
-        track(new THREE.BoxGeometry(0.05, roofY - beltY, 0.05)),
-        darkTrimMat
+    if (!isTruck) {
+      // B-pillar (door frame center)
+      const bz = isBuhanka ? 0.85 : isUaz ? -0.25 : isNiva ? -0.45 : -0.25;
+      bodyGroup.add(
+        createPillar(
+          new THREE.Vector3(sx * (halfW - 0.05), beltY, bz),
+          new THREE.Vector3(sx * (roofW * 0.5 - 0.03), roofY - 0.01, bz),
+          pThick * 0.92,
+          paintMat
+        )
       );
-      splitBar.position.set(0, (roofY + beltY) * 0.5, (cowlZ + roofFrontZ) * 0.5);
-      splitBar.rotation.x = -Math.atan2(cowlZ - roofFrontZ, roofY - beltY);
-      bodyGroup.add(splitBar);
+    }
+    if (isBuhanka || isZil || isKamaz) {
+      if (isBuhanka) {
+        // Extra middle pillars for classic Buhanka 3-bay van windows!
+        for (const vz of [-0.15, -1.12]) {
+          bodyGroup.add(
+            createPillar(
+              new THREE.Vector3(sx * (halfW - 0.05), beltY, vz),
+              new THREE.Vector3(sx * (roofW * 0.5 - 0.03), roofY - 0.01, vz),
+              pThick * 0.95,
+              paintMat
+            )
+          );
+        }
+      }
+      // Classic center divider bar in split Buhanka/ZIL/KamAZ windshield
+      if (sx === -1) {
+        const splitBar = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.055, roofY - beltY, 0.055)),
+          darkTrimMat
+        );
+        splitBar.position.set(0, (roofY + beltY) * 0.5, (cowlZ + roofFrontZ) * 0.5);
+        splitBar.rotation.x = -Math.atan2(cowlZ - roofFrontZ, roofY - beltY);
+        bodyGroup.add(splitBar);
+      }
     } else if (isUaz) {
       const mUaz = -1.05;
       bodyGroup.add(
@@ -607,10 +750,19 @@ export function buildCarRig(
       createPillar(
         new THREE.Vector3(sx * (halfW - 0.05), beltY, rearGlassBottomZ),
         new THREE.Vector3(sx * (roofW * 0.5 - 0.03), roofY - 0.01, roofRearZ + 0.03),
-        isBuhanka || isUaz || isNiva ? pThick * 1.6 : pThick * 1.35,
+        isTruck || isBuhanka || isUaz || isNiva ? pThick * 1.6 : pThick * 1.35,
         paintMat
       )
     );
+  }
+  // 3 amber roof cab clearance lights on Soviet trucks!
+  if (isTruck) {
+    const markerMat = track(new THREE.MeshBasicMaterial({ color: 0xffb347 }));
+    for (const mx of [-0.42, 0, 0.42]) {
+      const ml = new THREE.Mesh(track(new THREE.BoxGeometry(0.09, 0.05, 0.07)), markerMat);
+      ml.position.set(mx, roofY + 0.06, roofFrontZ - 0.08);
+      bodyGroup.add(ml);
+    }
   }
 
   // Windshield glass (mounted cleanly BETWEEN A-pillars!)
@@ -661,39 +813,50 @@ export function buildCarRig(
   roofSnow.position.set(0, roofY + 0.042, roofMidZ);
   bodyGroup.add(roofSnow);
 
-  if (!isBuhanka) {
+  if (!isBuhanka && !isKamaz) {
+    const hoodSnowW = isZil ? W * 0.58 - 0.2 : W - 0.26;
     const hoodSnow = new THREE.Mesh(
-      track(new THREE.BoxGeometry(W - 0.26, 0.022, Math.max(0.2, frontLen - 0.28))),
+      track(new THREE.BoxGeometry(hoodSnowW, 0.024, Math.max(0.2, frontLen - 0.28))),
       snowOverlayMat
     );
-    hoodSnow.position.set(0, beltY + 0.052, frontMidZ);
+    hoodSnow.position.set(0, beltY + (isZil ? 0.095 : 0.052), frontMidZ);
     hoodSnow.rotation.x = 0.035;
     bodyGroup.add(hoodSnow);
   }
 
   // --- Front Grille, Headlights, Blinkers & Bumpers ---
-  const grilleY = isBuhanka ? 0.52 : isUaz ? 0.5 : isNiva ? 0.42 : 0.36;
+  const grilleY = isKamaz ? 0.62 : isZil ? 0.68 : isBuhanka ? 0.52 : isUaz ? 0.5 : isNiva ? 0.42 : 0.36;
   const grille = new THREE.Mesh(
-    track(new THREE.BoxGeometry(W * (isBuhanka ? 0.62 : 0.86), isNiva || isUaz ? 0.26 : 0.2, 0.05)),
+    track(
+      new THREE.BoxGeometry(
+        W * (isKamaz ? 0.78 : isZil ? 0.54 : isBuhanka ? 0.62 : 0.86),
+        isKamaz || isZil ? 0.44 : isNiva || isUaz ? 0.26 : 0.2,
+        0.055
+      )
+    ),
     darkTrimMat
   );
   grille.position.set(0, grilleY, frontZ + 0.01);
   bodyGroup.add(grille);
 
-  // Horizontal chrome grille slats (or vertical slots on UAZ-469!)
-  if (isUaz) {
-    for (let i = -3; i <= 3; i++) {
-      const slat = new THREE.Mesh(track(new THREE.BoxGeometry(0.026, 0.22, 0.06)), darkTrimMat);
-      slat.position.set(i * 0.085, grilleY, frontZ + 0.016);
+  // Horizontal chrome grille slats (or vertical military slots on UAZ-469 / ZIL-131!)
+  if (isUaz || isZil) {
+    const slotCount = isZil ? 4 : 3;
+    for (let i = -slotCount; i <= slotCount; i++) {
+      const slat = new THREE.Mesh(
+        track(new THREE.BoxGeometry(isZil ? 0.042 : 0.026, isZil ? 0.38 : 0.22, 0.065)),
+        isZil ? paintMat : darkTrimMat
+      );
+      slat.position.set(i * (isZil ? 0.13 : 0.085), grilleY, frontZ + 0.016);
       bodyGroup.add(slat);
     }
   } else {
-    for (const gy of [-0.05, 0, 0.05]) {
+    for (const gy of isKamaz ? [-0.14, -0.05, 0.04, 0.13] : [-0.05, 0, 0.05]) {
       const slat = new THREE.Mesh(
-        track(new THREE.BoxGeometry(W * 0.52, 0.014, 0.06)),
-        chromeMat
+        track(new THREE.BoxGeometry(W * (isKamaz ? 0.72 : 0.52), isKamaz ? 0.028 : 0.014, 0.06)),
+        isKamaz ? darkTrimMat : chromeMat
       );
-      slat.position.set(0, grilleY + gy, frontZ + 0.012);
+      slat.position.set(0, grilleY + gy, frontZ + 0.014);
       bodyGroup.add(slat);
     }
   }
@@ -868,14 +1031,20 @@ export function buildCarRig(
     bodyGroup.add(housing);
   }
 
-  // Exhaust pipe
-  const exhaustLocal = new THREE.Vector3(-0.46, 0.06, rearZ - 0.1);
+  // Exhaust pipe (tall vertical chrome stack behind cab on trucks!)
+  const exhaustLocal = isTruck
+    ? new THREE.Vector3(-(halfW - 0.16), roofY + 0.38, rearTubFrontZ - 0.12)
+    : new THREE.Vector3(-0.46, 0.06, rearZ - 0.1);
   const exMesh = new THREE.Mesh(
-    track(new THREE.CylinderGeometry(0.036, 0.042, 0.28, 8)),
+    track(new THREE.CylinderGeometry(isTruck ? 0.055 : 0.036, isTruck ? 0.06 : 0.042, isTruck ? 1.85 : 0.28, 8)),
     chromeMat
   );
-  exMesh.rotation.x = Math.PI / 2;
-  exMesh.position.copy(exhaustLocal);
+  if (!isTruck) exMesh.rotation.x = Math.PI / 2;
+  exMesh.position.set(
+    exhaustLocal.x,
+    isTruck ? exhaustLocal.y - 0.9 : exhaustLocal.y,
+    exhaustLocal.z
+  );
   bodyGroup.add(exMesh);
 
   // Volumetric headlight cones (subtle, additive in snow/night)
@@ -1050,7 +1219,7 @@ export function buildCarRig(
     track(new THREE.BoxGeometry(0.68, 0.16, 0.14)),
     interiorMat
   );
-  binnacle.position.set(0.32, dashY + 0.08, dashZ - 0.08);
+  binnacle.position.set(driverX - 0.01, dashY + 0.08, dashZ - 0.08);
   bodyGroup.add(binnacle);
 
   const makeNeedle = (len: number, color: number) => {
@@ -1074,29 +1243,30 @@ export function buildCarRig(
     bodyGroup.add(dial);
   };
 
+  const dxOff = driverX - 0.33;
   // Speedo (right), Tacho (center-left), Fuel (small far-left top), Temp (small right-side)
-  buildDial(0.17, 0.064, 0.085, tex.speedGauge);
-  buildDial(0.33, 0.064, 0.085, tex.rpmGauge);
-  buildDial(0.49, 0.05, 0.085, tex.fuelGauge);
-  buildDial(0.61, 0.05, 0.085, tex.tempGauge);
+  buildDial(0.17 + dxOff, 0.064, 0.085, tex.speedGauge);
+  buildDial(0.33 + dxOff, 0.064, 0.085, tex.rpmGauge);
+  buildDial(0.49 + dxOff, 0.05, 0.085, tex.fuelGauge);
+  buildDial(0.61 + dxOff, 0.05, 0.085, tex.tempGauge);
 
   const speedNeedle = makeNeedle(0.05, 0xf97316);
-  speedNeedle.position.set(0.17, dashY + 0.085, dashZ - 0.16);
+  speedNeedle.position.set(0.17 + dxOff, dashY + 0.085, dashZ - 0.16);
   speedNeedle.rotation.y = Math.PI;
   bodyGroup.add(speedNeedle);
 
   const rpmNeedle = makeNeedle(0.05, 0xef4444);
-  rpmNeedle.position.set(0.33, dashY + 0.085, dashZ - 0.16);
+  rpmNeedle.position.set(0.33 + dxOff, dashY + 0.085, dashZ - 0.16);
   rpmNeedle.rotation.y = Math.PI;
   bodyGroup.add(rpmNeedle);
 
   const fuelNeedle = makeNeedle(0.038, 0xf59e0b);
-  fuelNeedle.position.set(0.49, dashY + 0.085, dashZ - 0.16);
+  fuelNeedle.position.set(0.49 + dxOff, dashY + 0.085, dashZ - 0.16);
   fuelNeedle.rotation.y = Math.PI;
   bodyGroup.add(fuelNeedle);
 
   const tempNeedle = makeNeedle(0.038, 0x38bdf8);
-  tempNeedle.position.set(0.61, dashY + 0.085, dashZ - 0.16);
+  tempNeedle.position.set(0.61 + dxOff, dashY + 0.085, dashZ - 0.16);
   tempNeedle.rotation.y = Math.PI;
   bodyGroup.add(tempNeedle);
 
@@ -1109,16 +1279,16 @@ export function buildCarRig(
   const lampGeo = track(new THREE.BoxGeometry(0.022, 0.014, 0.006));
   [lampLow, lampLock, lampBrake, lampFuel, lampBeam].forEach((lm, idx) => {
     const m = new THREE.Mesh(lampGeo, lm);
-    m.position.set(0.16 + idx * 0.036, dashY + 0.01, dashZ - 0.156);
+    m.position.set(0.16 + dxOff + idx * 0.036, dashY + 0.01, dashZ - 0.156);
     bodyGroup.add(m);
   });
 
-  // Steering column + thin-rim classic Lada steering wheel
+  // Steering column + thin-rim classic Lada / large Soviet truck steering wheel
   const steeringWheel = new THREE.Group();
-  steeringWheel.position.set(0.33, dashY + 0.04, dashZ - 0.34);
-  steeringWheel.rotation.x = 0.34;
+  steeringWheel.position.set(driverX, dashY + 0.04, dashZ - 0.34);
+  steeringWheel.rotation.x = isTruck ? 0.56 : 0.34;
   steeringWheel.add(
-    new THREE.Mesh(track(new THREE.TorusGeometry(0.155, 0.014, 8, 24)), darkTrimMat)
+    new THREE.Mesh(track(new THREE.TorusGeometry(isTruck ? 0.21 : 0.155, 0.015, 8, 24)), darkTrimMat)
   );
   steeringWheel.add(
     new THREE.Mesh(track(new THREE.BoxGeometry(0.3, 0.024, 0.014)), darkTrimMat)
@@ -1234,6 +1404,25 @@ export function buildCarRig(
     wheelMeshes.push(spinGroup);
   }
 
+  // Decorative middle 6x6 tandem bogie axle for authentic ZIL-131 & KamAZ-4310 silhouettes!
+  const midTruckWheels: THREE.Group[] = [];
+  if (isTruck) {
+    const midZ = isKamaz ? -0.45 : -0.42;
+    const bogieAxle = new THREE.Mesh(axleGeo, underMat);
+    bogieAxle.position.set(0, -0.06, midZ);
+    bodyGroup.add(bogieAxle);
+    for (const sx of [-1, 1]) {
+      const spinGrp = new THREE.Group();
+      spinGrp.position.set(sx * spec.trackWidth * 0.5, -0.08, midZ);
+      const tMesh = new THREE.Mesh(wheelGeo, tireMat);
+      tMesh.castShadow = castShadows;
+      spinGrp.add(tMesh);
+      spinGrp.add(new THREE.Mesh(rimGeo, rimMat));
+      root.add(spinGrp);
+      midTruckWheels.push(spinGrp);
+    }
+  }
+
   // Contact shadow beneath car
   const contactShadow = new THREE.Mesh(
     track(new THREE.PlaneGeometry(spec.bodyWidth * 1.45, spec.bodyLength * 1.18)),
@@ -1319,14 +1508,18 @@ export function buildCarRig(
     cargoRackGroup,
     contactShadow,
     exhaustLocal,
-    engineSmokeLocal: new THREE.Vector3(0, beltY + 0.08, isBuhanka ? frontZ - 0.15 : frontMidZ),
+    engineSmokeLocal: new THREE.Vector3(0, beltY + 0.1, isBuhanka || isKamaz ? frontZ - 0.2 : frontMidZ),
     // Positioned cleanly inside open cabin with full view over hood, dials & rearview mirror!
     cockpitCamLocal: new THREE.Vector3(
-      0.33,
-      isBuhanka ? 1.44 : isUaz ? 1.28 : isNiva ? 1.1 : 0.96,
-      isBuhanka ? 1.15 : isUaz ? -0.02 : isNiva ? -0.02 : 0.04
+      driverX,
+      isKamaz ? 1.98 : isZil ? 1.66 : isBuhanka ? 1.44 : isUaz ? 1.28 : isNiva ? 1.1 : 0.96,
+      isKamaz ? 2.18 : isZil ? 0.68 : isBuhanka ? 1.15 : isUaz ? -0.02 : isNiva ? -0.02 : 0.04
     ),
-    hoodCamLocal: new THREE.Vector3(0, beltY + (isBuhanka ? 0.56 : 0.32), isBuhanka ? frontZ - 0.25 : cowlZ - 0.1),
+    hoodCamLocal: new THREE.Vector3(
+      0,
+      beltY + (isTruck ? 0.68 : isBuhanka ? 0.56 : 0.32),
+      isBuhanka || isKamaz ? frontZ - 0.28 : cowlZ - 0.1
+    ),
     rearviewMirrorMesh,
     mirrorMat,
     rackTopY,
@@ -1403,8 +1596,202 @@ export function buildCarRig(
           wp.rotation.z = THREE.MathUtils.lerp(wp.rotation.z, -1.25, 1 - Math.exp(-8 * p.dt));
         }
       }
+      for (const mw of midTruckWheels) {
+        mw.rotation.x = wheelMeshes[2].rotation.x;
+        mw.position.y = wheelPivots[2].position.y;
+      }
       void p.timeSec;
     },
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+export interface TrailerRig {
+  root: THREE.Group;
+  wheelSpinGroups: THREE.Group[];
+  dispose: () => void;
+}
+
+/**
+ * Soviet tandem-axle flatbed cargo trailer aligned exactly with physics.ts hitch solver:
+ * - Origin is trailer body center (+Z forward toward tow hitch).
+ * - Steel drawbar tongue extends to z = +2.65 to meet car's hitchOffsetZ.
+ * - Tandem wheel radius 0.40 m centered at y = -0.16 m so bottoms touch ground at y = -0.56 m.
+ */
+export function buildTrailerRig(
+  tier: MaterialTier,
+  tex: ProceduralTextureSet,
+  castShadows: boolean
+): TrailerRig {
+  const root = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const track = <T extends { dispose: () => void }>(obj: T): T => {
+    disposables.push(obj);
+    return obj;
+  };
+
+  const steelMat = track(
+    makeMat(tier, { color: 0x202630, roughness: 0.72, metalness: 0.45, envMapIntensity: 0.22 })
+  );
+  const woodMat = track(
+    makeMat(tier, {
+      color: 0x5d4935,
+      map: tex.woodAlbedo,
+      roughness: 0.9,
+      envMapIntensity: 0.08,
+    })
+  );
+  const tireMat = track(
+    makeMat(tier, {
+      color: 0xffffff,
+      map: tex.tireAlbedo,
+      bumpMap: tier === 'lambert' ? undefined : tex.tireBump,
+      bumpScale: 0.04,
+      roughness: 0.92,
+      envMapIntensity: 0.08,
+    })
+  );
+  const rimMat = track(
+    makeMat(tier, { color: 0x9aa5b4, roughness: 0.35, metalness: 0.7, envMapIntensity: 0.45 })
+  );
+  const tailMat = track(
+    tier === 'lambert'
+      ? new THREE.MeshBasicMaterial({ color: 0xef4444 })
+      : new THREE.MeshStandardMaterial({
+          color: 0x991b1b,
+          emissive: 0xef4444,
+          emissiveIntensity: 0.65,
+          roughness: 0.3,
+        })
+  );
+
+  // Trailer flatbed frame & deck
+  const bedW = 1.98;
+  const bedL = 3.25;
+  const deckY = 0.28;
+  const deck = new THREE.Mesh(track(new THREE.BoxGeometry(bedW, 0.12, bedL)), woodMat);
+  deck.position.set(0, deckY, -0.15);
+  deck.castShadow = castShadows;
+  deck.receiveShadow = castShadows;
+  root.add(deck);
+
+  // Under-frame rails
+  for (const sx of [-0.58, 0.58]) {
+    const rail = new THREE.Mesh(track(new THREE.BoxGeometry(0.11, 0.16, bedL - 0.12)), steelMat);
+    rail.position.set(sx, deckY - 0.14, -0.15);
+    root.add(rail);
+  }
+
+  // Side timber walls & corner stakes
+  const wallH = 0.58;
+  for (const sx of [-1, 1]) {
+    const side = new THREE.Mesh(track(new THREE.BoxGeometry(0.07, wallH, bedL - 0.04)), woodMat);
+    side.position.set(sx * (bedW * 0.5 - 0.03), deckY + wallH * 0.5 + 0.06, -0.15);
+    side.castShadow = castShadows;
+    root.add(side);
+    for (let i = 0; i < 3; i++) {
+      const sz = 1.32 - i * 1.48;
+      const stake = new THREE.Mesh(track(new THREE.BoxGeometry(0.09, wallH + 0.12, 0.07)), steelMat);
+      stake.position.set(sx * (bedW * 0.5 + 0.01), deckY + wallH * 0.5 + 0.07, sz);
+      root.add(stake);
+    }
+  }
+  const frontWall = new THREE.Mesh(track(new THREE.BoxGeometry(bedW, wallH, 0.08)), woodMat);
+  frontWall.position.set(0, deckY + wallH * 0.5 + 0.06, 1.44);
+  frontWall.castShadow = castShadows;
+  root.add(frontWall);
+
+  const rearWall = new THREE.Mesh(track(new THREE.BoxGeometry(bedW, wallH, 0.08)), woodMat);
+  rearWall.position.set(0, deckY + wallH * 0.5 + 0.06, -1.74);
+  rearWall.castShadow = castShadows;
+  root.add(rearWall);
+
+  // Rear taillights + amber reflectors
+  for (const sx of [-1, 1]) {
+    const tl = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, 0.12, 0.04)), tailMat);
+    tl.position.set(sx * 0.72, deckY + 0.04, -1.79);
+    root.add(tl);
+  }
+
+  // Timber & wooden crate + spare tire cargo inside trailer
+  const crateA = buildCargoMesh('crate', tier, tex);
+  crateA.scale.setScalar(1.5);
+  crateA.position.set(-0.36, deckY + 0.28, 0.35);
+  root.add(crateA);
+  const crateB = buildCargoMesh('barrel', tier, tex);
+  crateB.scale.setScalar(1.35);
+  crateB.position.set(0.45, deckY + 0.34, -0.78);
+  root.add(crateB);
+  const canA = buildCargoMesh('jerrycan', tier, tex);
+  canA.scale.setScalar(1.3);
+  canA.position.set(-0.48, deckY + 0.18, -0.92);
+  root.add(canA);
+
+  // A-frame steel drawbar tongue reaching z = +2.65!
+  for (const sx of [-1, 1]) {
+    root.add(
+      createPillar(
+        new THREE.Vector3(sx * 0.55, deckY - 0.14, 1.38),
+        new THREE.Vector3(0, -0.22, 2.65),
+        0.075,
+        steelMat
+      )
+    );
+  }
+  const hitchCoupler = new THREE.Mesh(track(new THREE.SphereGeometry(0.08, 10, 8)), steelMat);
+  hitchCoupler.position.set(0, -0.22, 2.65);
+  root.add(hitchCoupler);
+
+  // Grounded tandem axles (radius 0.40 m, center y = -0.16 m -> bottoms sit flush at y = -0.56 m!)
+  const wheelR = 0.4;
+  const wheelW = 0.26;
+  const wheelGeo = track(new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 18));
+  wheelGeo.rotateZ(Math.PI / 2);
+  const rimGeo = track(new THREE.CylinderGeometry(wheelR * 0.54, wheelR * 0.54, wheelW + 0.014, 12));
+  rimGeo.rotateZ(Math.PI / 2);
+  const axleGeo = track(new THREE.CylinderGeometry(0.045, 0.045, bedW - 0.16, 8));
+  axleGeo.rotateZ(Math.PI / 2);
+
+  const wheelSpinGroups: THREE.Group[] = [];
+  for (const az of [0.22, -0.78]) {
+    const axle = new THREE.Mesh(axleGeo, steelMat);
+    axle.position.set(0, -0.16, az);
+    root.add(axle);
+    for (const sx of [-1, 1]) {
+      const spin = new THREE.Group();
+      spin.position.set(sx * (bedW * 0.5 - 0.05), -0.16, az);
+      const t = new THREE.Mesh(wheelGeo, tireMat);
+      t.castShadow = castShadows;
+      spin.add(t);
+      spin.add(new THREE.Mesh(rimGeo, rimMat));
+      root.add(spin);
+      wheelSpinGroups.push(spin);
+    }
+  }
+
+  // Contact shadow beneath trailer
+  const tShadow = new THREE.Mesh(
+    track(new THREE.PlaneGeometry(bedW * 1.38, bedL * 1.15)),
+    track(
+      new THREE.MeshBasicMaterial({
+        map: tex.contactShadow,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.48,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      })
+    )
+  );
+  tShadow.rotation.x = -Math.PI / 2;
+  tShadow.position.set(0, -0.52, -0.15);
+  root.add(tShadow);
+
+  return {
+    root,
+    wheelSpinGroups,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },

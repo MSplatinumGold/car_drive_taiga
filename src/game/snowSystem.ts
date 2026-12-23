@@ -221,6 +221,7 @@ export class SnowEffectsSystem {
     carHeading: number;
     wheels: WheelSimState[];
     weather: WeatherType;
+    season?: 'winter' | 'thaw' | 'autumn';
     world: TaigaWorldData;
     exhaustWorld: THREE.Vector3;
     engineSmokeWorld: THREE.Vector3;
@@ -230,8 +231,9 @@ export class SnowEffectsSystem {
     isSoftwareGl: boolean;
   }): void {
     const { dt, cameraPos, carPos, carVel, wheels, weather, world } = params;
+    const season = params.season ?? 'winter';
 
-    // 1. Update snowfall / diamond dust volume wrapped around camera
+    // 1. Update snowfall / thaw sleet / autumn rain volume wrapped around camera
     if (this.snowPoints && this.snowGeo && this.snowVelocities && this.snowMat) {
       const activeRatio =
         weather === 'clear'
@@ -260,7 +262,11 @@ export class SnowEffectsSystem {
           ? 0.5
           : 0.2;
       this.snowMat.opacity =
-        weather === 'clear'
+        season === 'autumn'
+          ? weather === 'clear'
+            ? 0.0
+            : 0.48
+          : weather === 'clear'
           ? 0.38
           : weather === 'fog'
           ? 0.32
@@ -270,17 +276,30 @@ export class SnowEffectsSystem {
           ? 0.78
           : 0.92;
       this.snowMat.size =
-        weather === 'blizzard'
+        season === 'autumn'
+          ? 0.14
+          : season === 'thaw'
+          ? 0.19
+          : weather === 'blizzard'
           ? 0.28
           : weather === 'diamond_dust'
           ? 0.13
           : weather === 'fog'
           ? 0.18
           : 0.23;
-      this.snowMat.color.setHex(weather === 'diamond_dust' ? 0xdcf4ff : 0xeaf4ff);
+      this.snowMat.color.setHex(
+        season === 'autumn'
+          ? 0x9fb4c8
+          : season === 'thaw'
+          ? 0xcbd5e1
+          : weather === 'diamond_dust'
+          ? 0xdcf4ff
+          : 0xeaf4ff
+      );
 
       const fallMult =
-        weather === 'blizzard' ? 1.65 : weather === 'diamond_dust' ? 0.38 : weather === 'fog' ? 0.55 : 1.0;
+        (season === 'autumn' ? 2.6 : season === 'thaw' ? 1.55 : 1.0) *
+        (weather === 'blizzard' ? 1.65 : weather === 'diamond_dust' ? 0.38 : weather === 'fog' ? 0.55 : 1.0);
 
       const attr = this.snowGeo.attributes.position as THREE.BufferAttribute;
       const arr = attr.array as Float32Array;

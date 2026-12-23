@@ -6,13 +6,14 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { TaigaAudioEngine } from './audio';
-import { buildCarRig, CarRig, createCargoObject } from './carBuilder';
+import { buildCarRig, buildTrailerRig, CarRig, createCargoObject, TrailerRig } from './carBuilder';
 import {
   CARGO_TEMPLATES,
   DELIVERY_ORDERS,
   getLocationById,
   GRAPHICS_PRESETS,
   RADIO_LABELS,
+  SEASON_LABELS,
   UPGRADE_CATALOG,
   VEHICLE_SPECS,
   WORLD_LOCATIONS,
@@ -40,10 +41,12 @@ import type {
   HudSnapshot,
   LightMode,
   LocationId,
+  MobileHudMode,
   PhysicsSettings,
   RadioMode,
   RoadEventData,
   SaveState,
+  SeasonType,
   TimeOfDay,
   TouchInputState,
   UpgradeId,
@@ -71,6 +74,7 @@ const TIME_ORDER: TimeOfDay[] = [
   'overcast',
 ];
 const WEATHER_ORDER: WeatherType[] = ['clear', 'snow', 'blizzard', 'fog', 'diamond_dust'];
+const SEASON_ORDER: SeasonType[] = ['winter', 'thaw', 'autumn'];
 const RADIO_ORDER: RadioMode[] = ['off', 'static', 'cassette', 'retro'];
 
 const TIME_CONFIGS: Record<
@@ -243,6 +247,7 @@ export class TaigaGameEngine {
   private env: EnvironmentBundle;
   private snow: SnowEffectsSystem;
   private carRig: CarRig;
+  private trailerRig: TrailerRig;
   private physics: VehiclePhysics;
   private audio = new TaigaAudioEngine();
 
@@ -274,6 +279,9 @@ export class TaigaGameEngine {
   };
   private orbitYaw = 0.6;
   private orbitPitch = 0.25;
+  private lookYawOffset = 0;
+  private lookPitchOffset = 0;
+  private lookIdleTimer = 0;
   private pointerDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -283,12 +291,28 @@ export class TaigaGameEngine {
   private raycaster = new THREE.Raycaster();
   private prevWinchHeld = false;
 
-  // Camera smoothing & shake
+  // Dynamic cycle & LOD timers + NFS speed FX
+  private dynamicTimeTimer = 0;
+  private dynamicWeatherTimer = 0;
+  private lodUpdateTimer = 0;
+  private speedFxIntensity = 0;
+
+  // Camera smoothing, zoom & shake
   private camPos = new THREE.Vector3(0, 6, -12);
   private camTarget = new THREE.Vector3(0, 1, 0);
+  private camOffset = new THREE.Vector3(0, 3.1, -7.6);
+  private lookAheadOffset = new THREE.Vector3(0, 0.9, 3.2);
+  private cameraZoom = 1.0;
+  private cameraZoomTarget = 1.0;
+  private activeTouchPts = new Map<number, { x: number; y: number }>();
+  private lastPinchDist = 0;
   private shakeIntensity = 0;
   private hitstopTimer = 0;
   private titleAngle = 0.4;
+  private readonly _renderPos = new THREE.Vector3();
+  private readonly _renderQuat = new THREE.Quaternion();
+  private readonly _renderTrailerPos = new THREE.Vector3();
+  private readonly _renderTrailerQuat = new THREE.Quaternion();
 
   // Frame loop & FPS monitor
   private frameId = 0;
@@ -437,15 +461,24 @@ export class TaigaGameEngine {
 
     const owned = this.save.vehicles[this.save.activeVehicle];
     this.physics.loadVehicle(this.save.activeVehicle, owned, false);
+    this.physics.setTrailerAttached(this.save.trailerAttached);
 
+    const castShad = !this.isSoftwareGl && this.save.graphics.shadowMapSize > 0;
     this.carRig = buildCarRig(
       this.save.activeVehicle,
       owned,
       this.save.graphics.materialTier,
       this.textures,
-      !this.isSoftwareGl && this.save.graphics.shadowMapSize > 0
+      castShad
     );
     this.scene.add(this.carRig.root);
+
+    this.trailerRig = buildTrailerRig(this.save.graphics.materialTier, this.textures, castShad);
+    this.trailerRig.root.visible = this.physics.trailerAttached;
+    this.scene.add(this.trailerRig.root);
+
+    this.env.applySeason(this.save.season);
+    this.env.updateLods(this.camera.position, this.save.graphics.drawDistance);
     this.rebuildHeadlightSpots();
     this.applyGraphicsSizingAndComposer();
     this.applyAtmosphere();
@@ -482,11 +515,13 @@ export class TaigaGameEngine {
     const count = this.isSoftwareGl ? 0 : this.save.graphics.dynamicHeadlights;
     if (count <= 0) return;
 
-    const positions = count === 1 ? [0] : [-0.54, 0.54];
+    const positions = count === 1 ? [0] : [-this.physics.spec.bodyWidth * 0.34, this.physics.spec.bodyWidth * 0.34];
+    const headZ = this.physics.spec.bodyLength * 0.48;
+    const headY = Math.max(0.56, this.physics.spec.bodyHeight * 0.36);
     for (const sx of positions) {
-      const sp = new THREE.SpotLight(0xffe9b5, count === 1 ? 65 : 46, 52, Math.PI * 0.24, 0.55, 1.3);
-      sp.position.set(sx, 0.56, 1.9);
-      sp.target.position.set(sx * 0.4, 0.1, 18);
+      const sp = new THREE.SpotLight(0xffe9b5, count === 1 ? 65 : 46, 56, Math.PI * 0.24, 0.55, 1.3);
+      sp.position.set(sx, headY, headZ);
+      sp.target.position.set(sx * 0.4, 0.1, headZ + 18);
       sp.castShadow = false;
       this.carRig.bodyGroup.add(sp);
       this.carRig.bodyGroup.add(sp.target);
@@ -518,9 +553,11 @@ export class TaigaGameEngine {
       this.sunLight.shadow.map = null;
     }
 
-    // Always keep camera.far comfortably past the sky dome radius (960) so NO black clipping hole ever appears!
-    this.camera.far = Math.max(1600, g.drawDistance + 500);
+    // Always keep camera.far comfortably past the sky dome radius and extended drawDistance!
+    this.camera.far = Math.max(1900, g.drawDistance + 700);
     this.camera.updateProjectionMatrix();
+    this.rearCam.far = Math.max(1900, g.drawDistance + 700);
+    this.rearCam.updateProjectionMatrix();
 
     // Environment reflection only on physical tier (saves iGPU bandwidth)
     this.scene.environment = g.materialTier === 'physical' ? this.pmremTex : null;
@@ -645,8 +682,14 @@ export class TaigaGameEngine {
           ? 0xaeb8c4
           : 0xb0bfd0
         : tc.fogColor;
-    this.fog.color.setHex(fogHex);
-    this.scene.background = new THREE.Color(fogHex);
+    const seasonFogTint =
+      this.save.season === 'autumn' && !isDarkSky
+        ? 0x9aa09a
+        : this.save.season === 'thaw' && !isDarkSky
+        ? 0x9fb0be
+        : fogHex;
+    this.fog.color.setHex(seasonFogTint);
+    this.scene.background = new THREE.Color(seasonFogTint);
     this.fog.density = weatherFog * (0.65 + 0.35 * distScale);
     this.renderer.toneMappingExposure =
       tc.exposure * (g.materialTier === 'lambert' ? 1.14 : g.materialTier === 'standard' ? 1.08 : 1.0);
@@ -694,10 +737,23 @@ export class TaigaGameEngine {
       this.env.dispose();
       this.env = buildEnvironment(this.world, this.textures, next);
       this.scene.add(this.env.group);
+      this.env.applySeason(this.save.season);
+      this.env.updateLods(this.camera.position, next.drawDistance);
 
       this.rebuildCarRig();
+      this.scene.remove(this.trailerRig.root);
+      this.trailerRig.dispose();
+      this.trailerRig = buildTrailerRig(
+        next.materialTier,
+        this.textures,
+        !this.isSoftwareGl && next.shadowMapSize > 0
+      );
+      this.trailerRig.root.visible = this.physics.trailerAttached;
+      this.scene.add(this.trailerRig.root);
     } else {
-      this.env.terrainUniforms.uSparkle.value = next.snowSparkle;
+      this.env.terrainUniforms.uSparkle.value =
+        this.save.season === 'winter' ? next.snowSparkle : this.save.season === 'thaw' ? next.snowSparkle * 0.25 : 0;
+      this.env.updateLods(this.camera.position, next.drawDistance);
     }
 
     if (needSnowRebuild) {
@@ -753,6 +809,51 @@ export class TaigaGameEngine {
     this.setWeather(WEATHER_ORDER[(idx + 1) % WEATHER_ORDER.length]);
   }
 
+  public setSeason(s: SeasonType): void {
+    this.save.season = s;
+    this.env.applySeason(s);
+    if (s === 'autumn') {
+      this.frostLevel = 0;
+    } else if (s === 'thaw') {
+      this.frostLevel = Math.min(this.frostLevel, 0.35);
+    }
+    this.applyAtmosphere();
+    this.showToast(`Сезон: ${SEASON_LABELS[s]}`, 'info');
+    this.persistAndNotify();
+  }
+
+  public cycleSeason(): void {
+    const idx = SEASON_ORDER.indexOf(this.save.season);
+    this.setSeason(SEASON_ORDER[(idx + 1) % SEASON_ORDER.length]);
+  }
+
+  public setDynamicTime(v: boolean): void {
+    this.save.dynamicTime = v;
+    this.dynamicTimeTimer = 0;
+    this.persistAndNotify();
+  }
+
+  public setDynamicWeather(v: boolean): void {
+    this.save.dynamicWeather = v;
+    this.dynamicWeatherTimer = 0;
+    this.persistAndNotify();
+  }
+
+  public setMobileHud(mode: MobileHudMode): void {
+    this.save.mobileHud = mode;
+    this.persistAndNotify();
+  }
+
+  public toggleTrailer(): void {
+    const next = !this.physics.trailerAttached;
+    this.physics.setTrailerAttached(next);
+    this.save.trailerAttached = next;
+    this.trailerRig.root.visible = next;
+    this.audio.playClick(next);
+    this.showToast(next ? 'Прицеп прицеплен' : 'Прицеп отцеплен', next ? 'good' : 'info');
+    this.persistAndNotify();
+  }
+
   public setHudMode(mode: HudMode): void {
     this.save.hudMode = mode;
     this.persistAndNotify();
@@ -766,6 +867,8 @@ export class TaigaGameEngine {
   public cycleCamera(): void {
     const idx = CAMERA_ORDER.indexOf(this.cameraMode);
     this.cameraMode = CAMERA_ORDER[(idx + 1) % CAMERA_ORDER.length];
+    this.lookYawOffset = 0;
+    this.lookPitchOffset = 0;
     this.audio.playClick(true);
     this.emitHud();
   }
@@ -1166,6 +1269,7 @@ export class TaigaGameEngine {
     else if (e.code === 'KeyU') this.triggerAction('heater');
     else if (e.code === 'KeyO') this.triggerAction('tires');
     else if (e.code === 'KeyT') this.triggerAction('radio');
+    else if (e.code === 'KeyY') this.toggleTrailer();
     else if (e.code === 'KeyB') {
       this.setPhase('base');
     } else if (e.code === 'KeyM') {
@@ -1183,7 +1287,16 @@ export class TaigaGameEngine {
 
   private readonly onPointerDown = (e: PointerEvent) => {
     this.audio.unlock();
-    if (this.cameraMode === 'orbit') {
+    if (e.pointerType === 'touch') {
+      this.activeTouchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activeTouchPts.size === 2) {
+        const pts = Array.from(this.activeTouchPts.values());
+        this.lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        this.pointerDragging = false;
+        return;
+      }
+    }
+    if (this.phase === 'playing') {
       this.pointerDragging = true;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
@@ -1191,6 +1304,19 @@ export class TaigaGameEngine {
   };
 
   private readonly onPointerMove = (e: PointerEvent) => {
+    if (e.pointerType === 'touch' && this.activeTouchPts.has(e.pointerId)) {
+      this.activeTouchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activeTouchPts.size === 2) {
+        const pts = Array.from(this.activeTouchPts.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (this.lastPinchDist > 8) {
+          const scale = this.lastPinchDist / Math.max(8, dist);
+          this.cameraZoomTarget = THREE.MathUtils.clamp(this.cameraZoomTarget * scale, 0.45, 2.6);
+        }
+        this.lastPinchDist = dist;
+        return;
+      }
+    }
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       this.pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1202,12 +1328,34 @@ export class TaigaGameEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.orbitYaw -= dx * 0.007;
-    this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.006, 0.05, 1.15);
+    if (this.cameraMode === 'orbit') {
+      this.orbitYaw -= dx * 0.007;
+      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.006, 0.05, 1.15);
+    } else if (this.cameraMode === 'cockpit' || this.cameraMode === 'hood') {
+      this.lookYawOffset = THREE.MathUtils.clamp(this.lookYawOffset - dx * 0.0055, -1.75, 1.75);
+      this.lookPitchOffset = THREE.MathUtils.clamp(this.lookPitchOffset - dy * 0.0045, -0.55, 0.65);
+      this.lookIdleTimer = 0;
+    } else {
+      this.lookYawOffset = THREE.MathUtils.clamp(this.lookYawOffset - dx * 0.0065, -Math.PI, Math.PI);
+      this.lookPitchOffset = THREE.MathUtils.clamp(this.lookPitchOffset + dy * 0.005, -0.18, 0.72);
+      this.lookIdleTimer = 0;
+    }
   };
 
-  private readonly onPointerUp = () => {
+  private readonly onPointerUp = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') {
+      this.activeTouchPts.delete(e.pointerId);
+      if (this.activeTouchPts.size < 2) this.lastPinchDist = 0;
+    }
     this.pointerDragging = false;
+  };
+
+  private readonly onWheel = (e: WheelEvent) => {
+    if (this.phase !== 'playing') return;
+    if (this.cameraMode === 'cockpit' || this.cameraMode === 'hood') return;
+    e.preventDefault();
+    const step = Math.sign(e.deltaY) * Math.min(0.22, Math.max(0.06, Math.abs(e.deltaY) * 0.0014));
+    this.cameraZoomTarget = THREE.MathUtils.clamp(this.cameraZoomTarget * (1 + step), 0.45, 2.6);
   };
 
   private readonly onResize = () => {
@@ -1228,8 +1376,10 @@ export class TaigaGameEngine {
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('resize', this.onResize);
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
   }
 
@@ -1364,7 +1514,7 @@ export class TaigaGameEngine {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer -= dt;
       } else {
-        this.accumulator = Math.min(this.accumulator + dt, FIXED_DT * 4);
+        this.accumulator = Math.min(this.accumulator + dt, FIXED_DT * 6);
         while (this.accumulator >= FIXED_DT) {
           this.physics.step(FIXED_DT, {
             throttle,
@@ -1376,6 +1526,7 @@ export class TaigaGameEngine {
             gearbox: this.save.physics.gearbox,
             steeringSensitivity: this.save.physics.steeringSensitivity,
             autoClutchAssist: this.save.physics.autoClutchAssist,
+            season: this.save.season,
           });
           this.accumulator -= FIXED_DT;
         }
@@ -1389,17 +1540,25 @@ export class TaigaGameEngine {
       this.physics.rpm = this.physics.spec.idleRpm + Math.sin(this.totalTimeSec * 2.2) * 28;
     }
 
+    // Interpolate physics state cleanly to exact render frame time (ZERO discrete step jitter!)
+    const alpha = this.phase === 'playing' ? THREE.MathUtils.clamp(this.accumulator / FIXED_DT, 0, 1) : 1;
+    this._renderPos.lerpVectors(this.physics.prevPos, this.physics.pos, alpha);
+    this._renderQuat.slerpQuaternions(this.physics.prevQuat, this.physics.quat, alpha);
+
     // Sync car transforms, grounded wheels snugly inside arches, & animated coilover struts!
-    this.carRig.root.position.copy(this.physics.pos);
-    this.carRig.root.quaternion.copy(this.physics.quat);
+    this.carRig.root.position.copy(this._renderPos);
+    this.carRig.root.quaternion.copy(this._renderQuat);
     const attachLocalY = this.physics.getAttachLocalY();
     for (let i = 0; i < 4; i++) {
       const w = this.physics.wheels[i];
       const piv = this.carRig.wheelPivots[i];
-      const hubY = attachLocalY - w.springLength;
+      const interpSpring = THREE.MathUtils.lerp(this.physics.prevWheelSpring[i], w.springLength, alpha);
+      const interpSteer = THREE.MathUtils.lerp(this.physics.prevWheelSteer[i], w.steerAngle, alpha);
+      const interpSpin = THREE.MathUtils.lerp(this.physics.prevWheelSpin[i], w.spinAngle, alpha);
+      const hubY = attachLocalY - interpSpring;
       piv.position.set(w.localX, hubY, w.localZ);
-      piv.rotation.y = w.steerAngle;
-      this.carRig.wheelMeshes[i].rotation.x = w.spinAngle;
+      piv.rotation.y = interpSteer;
+      this.carRig.wheelMeshes[i].rotation.x = interpSpin;
 
       // Connect red coilover strut cleanly from inner arch mount down to wheel hub!
       const strut = this.carRig.strutMeshes[i];
@@ -1415,8 +1574,21 @@ export class TaigaGameEngine {
     }
 
     // Grounded contact shadow beneath vehicle
-    const gUnder = this.world.sampleHeight(this.physics.pos.x, this.physics.pos.z);
-    this.carRig.contactShadow.position.set(0, gUnder - this.physics.pos.y + 0.04, 0);
+    const gUnder = this.world.sampleHeight(this._renderPos.x, this._renderPos.z);
+    this.carRig.contactShadow.position.set(0, gUnder - this._renderPos.y + 0.04, 0);
+
+    // Sync articulated trailer rig transform & wheel rotation (interpolated!)
+    this.trailerRig.root.visible = this.physics.trailerAttached;
+    if (this.physics.trailerAttached) {
+      this._renderTrailerPos.lerpVectors(this.physics.prevTrailerPos, this.physics.trailerPos, alpha);
+      this._renderTrailerQuat.slerpQuaternions(this.physics.prevTrailerQuat, this.physics.trailerQuat, alpha);
+      const interpTrailerSpin = THREE.MathUtils.lerp(this.physics.prevTrailerWheelSpin, this.physics.trailerWheelSpin, alpha);
+      this.trailerRig.root.position.copy(this._renderTrailerPos);
+      this.trailerRig.root.quaternion.copy(this._renderTrailerQuat);
+      for (const tw of this.trailerRig.wheelSpinGroups) {
+        tw.rotation.x = interpTrailerSpin;
+      }
+    }
 
     // Update car visuals (gauges, lights, steering wheel, wipers, snow coat)
     const fogFac = this.save.weather === 'blizzard' ? 1 : this.save.weather === 'snow' ? 0.6 : 0.2;
@@ -1523,30 +1695,57 @@ export class TaigaGameEngine {
         : 0.25;
     this.env.updateAtmosphereAnim(dt, this.totalTimeSec, windStrength);
 
-    // Windshield frost buildup & heater defroster simulation!
+    // Dynamic time-of-day & dynamic weather cycling
     if (this.phase === 'playing') {
-      const baseFrost =
-        this.save.weather === 'blizzard'
-          ? 0.036
-          : this.save.weather === 'diamond_dust'
-          ? 0.028
-          : this.save.weather === 'snow'
-          ? 0.018
-          : this.save.weather === 'fog'
-          ? 0.016
-          : 0.008;
-      const nightMult = isDarkNow ? 1.35 : 1.0;
-      const melt =
-        this.heaterOn && this.physics.engineRunning
-          ? this.physics.owned.upgrades.heater
-            ? 0.16
-            : 0.065
-          : 0;
-      this.frostLevel = THREE.MathUtils.clamp(
-        this.frostLevel + (baseFrost * nightMult - melt) * dt,
-        0,
-        1
-      );
+      if (this.save.dynamicTime) {
+        this.dynamicTimeTimer += dt;
+        if (this.dynamicTimeTimer >= 48) {
+          this.dynamicTimeTimer = 0;
+          const idx = TIME_ORDER.indexOf(this.save.timeOfDay);
+          this.save.timeOfDay = TIME_ORDER[(idx + 1) % TIME_ORDER.length];
+          this.applyAtmosphere();
+        }
+      }
+      if (this.save.dynamicWeather) {
+        this.dynamicWeatherTimer += dt;
+        if (this.dynamicWeatherTimer >= 40) {
+          this.dynamicWeatherTimer = 0;
+          const idx = WEATHER_ORDER.indexOf(this.save.weather);
+          this.save.weather = WEATHER_ORDER[(idx + 1) % WEATHER_ORDER.length];
+          this.applyAtmosphere();
+        }
+      }
+    }
+
+    // Windshield frost buildup & heater defroster simulation (no icing in autumn!)
+    if (this.phase === 'playing') {
+      if (this.save.season === 'autumn') {
+        this.frostLevel = Math.max(0, this.frostLevel - dt * 0.25);
+      } else {
+        const seasonFrostMult = this.save.season === 'thaw' ? 0.35 : 1.0;
+        const baseFrost =
+          this.save.weather === 'blizzard'
+            ? 0.036
+            : this.save.weather === 'diamond_dust'
+            ? 0.028
+            : this.save.weather === 'snow'
+            ? 0.018
+            : this.save.weather === 'fog'
+            ? 0.016
+            : 0.008;
+        const nightMult = isDarkNow ? 1.35 : 1.0;
+        const melt =
+          this.heaterOn && this.physics.engineRunning
+            ? this.physics.owned.upgrades.heater
+              ? 0.16
+              : 0.065
+            : 0;
+        this.frostLevel = THREE.MathUtils.clamp(
+          this.frostLevel + (baseFrost * seasonFrostMult * nightMult - melt) * dt,
+          0,
+          1
+        );
+      }
     }
 
     // Move directional shadow camera smoothly on EXACT shadow texel grid (NO 2-meter teleporting!)
@@ -1568,10 +1767,17 @@ export class TaigaGameEngine {
     // Update camera
     this.updateCamera(dt);
 
+    // Update spatial forest LOD chunks & distance culling every ~0.12s
+    this.lodUpdateTimer += dt;
+    if (this.lodUpdateTimer >= 0.12) {
+      this.lodUpdateTimer = 0;
+      this.env.updateLods(this.camera.position, this.save.graphics.drawDistance);
+    }
+
     // Sky dome tracks camera position so horizon is infinite
     this.env.skyMesh.position.copy(this.camera.position);
 
-    // Snow effects & track RenderTarget
+    // Snow / sleet / rain effects
     this._v2.copy(this.carRig.exhaustLocal).applyQuaternion(this.physics.quat).add(this.physics.pos);
     this._v3.copy(this.carRig.engineSmokeLocal).applyQuaternion(this.physics.quat).add(this.physics.pos);
     this.snow.update({
@@ -1583,6 +1789,7 @@ export class TaigaGameEngine {
       carHeading: this.physics.getHeadingRad(),
       wheels: this.physics.wheels,
       weather: this.save.weather,
+      season: this.save.season,
       world: this.world,
       exhaustWorld: this._v2,
       engineSmokeWorld: this._v3,
@@ -1612,6 +1819,7 @@ export class TaigaGameEngine {
       weather: this.save.weather,
       paused: this.phase !== 'playing',
       cockpit: this.cameraMode === 'cockpit',
+      isDiesel: this.physics.spec.isDiesel,
     });
 
     // Live Rearview Mirror Render Pass (in cockpit view on medium+ WebGL!)
@@ -1659,40 +1867,61 @@ export class TaigaGameEngine {
   };
 
   private updateCamera(dt: number): void {
-    this._fwd.set(0, 0, 1).applyQuaternion(this.physics.quat);
-    this._right.set(1, 0, 0).applyQuaternion(this.physics.quat);
+    this._fwd.set(0, 0, 1).applyQuaternion(this._renderQuat);
+    this._right.set(1, 0, 0).applyQuaternion(this._renderQuat);
+
+    // Smooth camera zoom interpolation
+    this.cameraZoom = THREE.MathUtils.lerp(this.cameraZoom, this.cameraZoomTarget, 1 - Math.exp(-10 * dt));
 
     if (this.phase === 'title' || this.phase === 'base') {
       this.titleAngle += dt * 0.14;
       const dist = this.phase === 'base' ? 7.8 : 9.2;
       const h = this.phase === 'base' ? 2.6 : 3.2;
       this._v1.set(
-        this.physics.pos.x + Math.sin(this.titleAngle) * dist,
-        this.physics.pos.y + h,
-        this.physics.pos.z + Math.cos(this.titleAngle) * dist
+        this._renderPos.x + Math.sin(this.titleAngle) * dist,
+        this._renderPos.y + h,
+        this._renderPos.z + Math.cos(this.titleAngle) * dist
       );
       this.camPos.lerp(this._v1, 1 - Math.exp(-3.5 * dt));
-      this.camTarget.set(this.physics.pos.x, this.physics.pos.y + 0.9, this.physics.pos.z);
+      this.camTarget.set(this._renderPos.x, this._renderPos.y + 0.9, this._renderPos.z);
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camTarget);
       return;
     }
 
-    // Shake decay
+    // Smooth impact shake + ultra-subtle sinusoidal high-speed road hum (ZERO white-noise strobing!)
     this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 2.8);
-    const shakeX = (Math.random() - 0.5) * this.shakeIntensity * 0.35;
-    const shakeY = (Math.random() - 0.5) * this.shakeIntensity * 0.25;
+    const absSpd = Math.abs(this.physics.speedKmh);
+    const speedNorm = Math.min(1, absSpd / 135);
+    this.speedFxIntensity = THREE.MathUtils.clamp((absSpd - 65) / 85, 0, 1);
+    const humAmp = Math.max(0, (absSpd - 95) / 80) * 0.008;
+    const t = this.totalTimeSec;
+    const impactAmp = this.shakeIntensity * 0.18;
+    const shakeX = Math.sin(t * 34) * impactAmp + Math.sin(t * 17) * humAmp;
+    const shakeY = Math.cos(t * 41) * impactAmp * 0.75 + Math.cos(t * 23) * humAmp;
+
+    // Smooth auto-recenter for mouse free-look when released while driving forward!
+    if (!this.pointerDragging && this.cameraMode !== 'orbit') {
+      this.lookIdleTimer += dt;
+      if (this.lookIdleTimer > 2.0 && absSpd > 6) {
+        const decay = 1 - Math.exp(-3.4 * dt);
+        this.lookYawOffset = THREE.MathUtils.lerp(this.lookYawOffset, 0, decay);
+        this.lookPitchOffset = THREE.MathUtils.lerp(this.lookPitchOffset, 0, decay);
+      }
+    }
 
     if (this.cameraMode === 'cockpit') {
-      this._v1.copy(this.carRig.cockpitCamLocal).applyQuaternion(this.physics.quat).add(this.physics.pos);
+      this._v1.copy(this.carRig.cockpitCamLocal).applyQuaternion(this._renderQuat).add(this._renderPos);
       this.camera.position.copy(this._v1);
-      this.camera.position.x += shakeX * 0.4;
-      this.camera.position.y += shakeY * 0.4;
-      this._v2.copy(this._fwd).multiplyScalar(14).add(this.camera.position);
-      this._v2.y -= 0.4;
+      this.camera.position.x += shakeX * 0.3;
+      this.camera.position.y += shakeY * 0.3;
+      this._v2.set(Math.sin(this.lookYawOffset), Math.sin(this.lookPitchOffset) * 0.8 - 0.03, Math.cos(this.lookYawOffset))
+        .applyQuaternion(this._renderQuat)
+        .multiplyScalar(14)
+        .add(this.camera.position);
       this.camera.lookAt(this._v2);
-      this.camera.up.set(0, 1, 0).applyQuaternion(this.physics.quat);
-      const targetFov = 70 + Math.min(8, Math.abs(this.physics.speedKmh) * 0.08);
+      this.camera.up.set(0, 1, 0).applyQuaternion(this._renderQuat);
+      const targetFov = 70 + speedNorm * 14 + this.physics.shiftKick * 3.0;
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-6 * dt));
       this.camera.updateProjectionMatrix();
       return;
@@ -1701,52 +1930,67 @@ export class TaigaGameEngine {
     this.camera.up.copy(this._up);
 
     if (this.cameraMode === 'hood') {
-      this._v1.copy(this.carRig.hoodCamLocal).applyQuaternion(this.physics.quat).add(this.physics.pos);
+      this._v1.copy(this.carRig.hoodCamLocal).applyQuaternion(this._renderQuat).add(this._renderPos);
       this.camera.position.copy(this._v1);
-      this._v2.copy(this._fwd).multiplyScalar(18).add(this.camera.position);
-      this._v2.y -= 0.6;
+      this._v2.set(Math.sin(this.lookYawOffset), Math.sin(this.lookPitchOffset) * 0.8 - 0.03, Math.cos(this.lookYawOffset))
+        .applyQuaternion(this._renderQuat)
+        .multiplyScalar(18)
+        .add(this.camera.position);
       this.camera.lookAt(this._v2);
+      const targetFov = 68 + speedNorm * 16 + this.physics.shiftKick * 3.2;
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-6 * dt));
+      this.camera.updateProjectionMatrix();
       return;
     }
 
     if (this.cameraMode === 'orbit') {
-      const dist = 8.4;
+      const dist = (this.physics.spec.bodyLength > 5.0 ? 11.4 : 8.4) * this.cameraZoom;
       this._v1.set(
-        this.physics.pos.x + Math.sin(this.orbitYaw) * Math.cos(this.orbitPitch) * dist,
-        this.physics.pos.y + Math.sin(this.orbitPitch) * dist + 1.2,
-        this.physics.pos.z + Math.cos(this.orbitYaw) * Math.cos(this.orbitPitch) * dist
+        Math.sin(this.orbitYaw) * Math.cos(this.orbitPitch) * dist,
+        Math.sin(this.orbitPitch) * dist + 1.4,
+        Math.cos(this.orbitYaw) * Math.cos(this.orbitPitch) * dist
       );
-      const gy = this.world.sampleHeight(this._v1.x, this._v1.z) + 0.6;
-      if (this._v1.y < gy) this._v1.y = gy;
-      this.camPos.lerp(this._v1, 1 - Math.exp(-8 * dt));
+      this.camOffset.lerp(this._v1, 1 - Math.exp(-11 * dt));
+      this.camPos.copy(this._renderPos).add(this.camOffset);
+      const gy = this.world.sampleHeight(this.camPos.x, this.camPos.z) + 0.6;
+      if (this.camPos.y < gy) this.camPos.y = gy;
       this.camera.position.copy(this.camPos);
-      this.camera.lookAt(this.physics.pos.x, this.physics.pos.y + 0.85, this.physics.pos.z);
+      this.camera.lookAt(this._renderPos.x, this._renderPos.y + 1.0, this._renderPos.z);
       return;
     }
 
-    // Smooth third-person chase cameras
+    // Rock-solid car-relative chase camera: smoothly damps ONLY the offset relative to interpolated renderPos!
     const isFar = this.cameraMode === 'chase_far';
-    const backDist = isFar ? 7.6 : 5.4;
-    const upDist = isFar ? 3.1 : 2.15;
+    const truckZoom = this.physics.spec.bodyLength > 5.0 ? 1.38 : 1.0;
+    const trailerZoom = this.physics.trailerAttached ? 1.18 : 1.0;
+    const backDist = (isFar ? 7.6 : 5.4) * truckZoom * trailerZoom * this.cameraZoom;
+    const upDist = (isFar ? 3.1 : 2.15) * (this.physics.spec.bodyLength > 5.0 ? 1.32 : 1.0) * (0.72 + 0.28 * this.cameraZoom);
+    const carHeading = Math.atan2(this._fwd.x, this._fwd.z);
+    const viewYaw = carHeading + this.lookYawOffset;
+    const cosP = Math.cos(this.lookPitchOffset);
 
-    this._v1
-      .copy(this.physics.pos)
-      .addScaledVector(this._fwd, -backDist)
-      .addScaledVector(this._up, upDist);
-    const minY = this.world.sampleHeight(this._v1.x, this._v1.z) + 0.9;
-    if (this._v1.y < minY) this._v1.y = minY;
+    this._v1.set(
+      -Math.sin(viewYaw) * backDist * cosP,
+      upDist + Math.sin(this.lookPitchOffset) * backDist * 0.72,
+      -Math.cos(viewYaw) * backDist * cosP
+    );
+    this.camOffset.lerp(this._v1, 1 - Math.exp(-7.5 * dt));
 
-    this.camPos.lerp(this._v1, 1 - Math.exp(-6.5 * dt));
-    this._v2.copy(this.physics.pos).addScaledVector(this._fwd, 3.2);
-    this._v2.y += 0.9;
-    this.camTarget.lerp(this._v2, 1 - Math.exp(-10 * dt));
+    this.camPos.copy(this._renderPos).add(this.camOffset);
+    const minY = this.world.sampleHeight(this.camPos.x, this.camPos.z) + 0.75;
+    if (this.camPos.y < minY) this.camPos.y = minY;
+
+    this._v2.copy(this._fwd).multiplyScalar(Math.abs(this.lookYawOffset) > 0.3 ? 0.4 : 2.4);
+    this._v2.y += this.physics.spec.bodyLength > 5.0 ? 1.35 : 0.85;
+    this.lookAheadOffset.lerp(this._v2, 1 - Math.exp(-10 * dt));
+    this.camTarget.copy(this._renderPos).add(this.lookAheadOffset);
 
     this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
     this.camera.lookAt(this.camTarget);
 
-    // Subtle speed FOV widening
-    const targetFov = 60 + Math.min(12, Math.abs(this.physics.speedKmh) * 0.14);
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-5 * dt));
+    // Need for Speed dynamic FOV surge + gear shift kick punch!
+    const targetFov = 60 + speedNorm * 22 + this.physics.shiftKick * 4.5;
+    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-6.2 * dt));
     this.camera.updateProjectionMatrix();
   }
 
@@ -1842,8 +2086,15 @@ export class TaigaGameEngine {
       completedDeliveries: this.save.completedDeliveries,
       cameraMode: this.cameraMode,
       hudMode: this.save.hudMode,
+      mobileHud: this.save.mobileHud,
       timeOfDay: this.save.timeOfDay,
       weather: this.save.weather,
+      season: this.save.season,
+      dynamicTime: this.save.dynamicTime,
+      dynamicWeather: this.save.dynamicWeather,
+      trailerAttached: this.physics.trailerAttached,
+      trailerAngleDeg: Math.round((this.physics.trailerHitchAngle * 180) / Math.PI),
+      speedFxIntensity: this.speedFxIntensity,
       isSoftwareGl: this.isSoftwareGl,
       gpuName: this.gpuName,
       toast: this.toast ? { text: this.toast.text, tone: this.toast.tone } : null,
@@ -1863,11 +2114,14 @@ export class TaigaGameEngine {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('wheel', this.onWheel);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.audio.dispose();
     this.carRig.dispose();
+    this.trailerRig.dispose();
     this.env.dispose();
     this.snow.dispose();
     this.textures.dispose();

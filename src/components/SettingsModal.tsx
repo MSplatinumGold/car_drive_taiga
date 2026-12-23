@@ -5,6 +5,7 @@ import type {
   AudioSettings,
   GraphicsPresetId,
   GraphicsSettings,
+  HudSnapshot,
   MobileHudMode,
   PhysicsSettings,
   SaveState,
@@ -16,6 +17,7 @@ import type {
 
 interface SettingsModalProps {
   save: SaveState;
+  hud: HudSnapshot;
   fps: number;
   isSoftwareGl: boolean;
   gpuName: string;
@@ -30,6 +32,7 @@ interface SettingsModalProps {
   onChangeDynamicTime: (v: boolean) => void;
   onChangeDynamicWeather: (v: boolean) => void;
   onChangeMobileHud: (m: MobileHudMode) => void;
+  onAction: (action: 'low' | 'lock' | 'chains' | 'tires' | 'heater' | 'wipers') => void;
   onTow: () => void;
 }
 
@@ -37,6 +40,7 @@ type Tab = 'graphics' | 'physics' | 'weather';
 
 export function SettingsModal({
   save,
+  hud,
   fps,
   isSoftwareGl,
   gpuName,
@@ -51,6 +55,7 @@ export function SettingsModal({
   onChangeDynamicTime,
   onChangeDynamicWeather,
   onChangeMobileHud,
+  onAction,
   onTow,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<Tab>('graphics');
@@ -392,7 +397,7 @@ export function SettingsModal({
                 <div>
                   <div className="text-sm font-semibold text-white">Коробка передач</div>
                   <div className="text-xs text-slate-400">
-                    Ручная: Q/E передачи, Shift сцепление, машина глохнет под нагрузкой.
+                    Автомат переключает сам, ручная: Q/E передачи, Shift сцепление.
                   </div>
                 </div>
                 <div className="flex rounded-lg bg-[#0a101d] p-1">
@@ -449,6 +454,88 @@ export function SettingsModal({
                 />
               </label>
 
+              {/* Off-road & cabin toggles moved out of HUD */}
+              <div className="flex flex-col gap-2.5 rounded-xl border border-slate-400/15 bg-[#131d31] p-4 text-xs">
+                <div className="font-semibold text-white">Внедорожные режимы</div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <button
+                    onClick={() => onAction('low')}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-2 font-bold transition-colors ${
+                      hud.lowRange
+                        ? 'border-amber-400 bg-amber-500 text-slate-950'
+                        : 'border-slate-400/20 bg-[#0a101d] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    LOW (H)
+                  </button>
+                  <button
+                    onClick={() => onAction('lock')}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-2 font-bold transition-colors ${
+                      hud.diffLock
+                        ? 'border-rose-400 bg-rose-600 text-white'
+                        : 'border-slate-400/20 bg-[#0a101d] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    LOCK (X)
+                  </button>
+                  <button
+                    onClick={() => onAction('chains')}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-2 font-bold transition-colors ${
+                      hud.chainsEquipped
+                        ? 'border-sky-400 bg-sky-500 text-slate-950'
+                        : 'border-slate-400/20 bg-[#0a101d] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Цепи (V)
+                  </button>
+                  <button
+                    onClick={() => onAction('tires')}
+                    className={`cursor-pointer rounded-lg border px-2.5 py-2 font-bold tabular-nums transition-colors ${
+                      hud.lowTirePressure
+                        ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                        : 'border-slate-400/20 bg-[#0a101d] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Шины {hud.lowTirePressure ? '1.1' : '2.2'} (O)
+                  </button>
+                </div>
+
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <div className="font-semibold text-white">Иней, печка и дворники</div>
+                  {!hud.frostEnabled && (
+                    <span className="text-[10px] text-slate-400">с графики «Высокая»</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => onAction('heater')}
+                    disabled={!hud.frostEnabled}
+                    className={`rounded-lg border px-2.5 py-2 font-bold transition-colors ${
+                      !hud.frostEnabled
+                        ? 'cursor-not-allowed border-slate-400/10 bg-[#0a101d]/50 text-slate-500'
+                        : hud.heaterOn
+                        ? 'cursor-pointer border-orange-400 bg-orange-500/25 text-orange-200'
+                        : 'cursor-pointer border-slate-400/20 bg-[#0a101d] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Печка (U): {hud.frostEnabled ? (hud.heaterOn ? 'ВКЛ' : 'ВЫКЛ') : '—'}
+                  </button>
+                  <button
+                    onClick={() => onAction('wipers')}
+                    disabled={!hud.frostEnabled}
+                    className={`rounded-lg border px-2.5 py-2 font-bold transition-colors ${
+                      !hud.frostEnabled
+                        ? 'cursor-not-allowed border-slate-400/10 bg-[#0a101d]/50 text-slate-500'
+                        : hud.wipersOn
+                        ? 'cursor-pointer border-sky-400 bg-sky-500/25 text-sky-200'
+                        : 'cursor-pointer border-slate-400/20 bg-[#0a101d] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Дворники (J): {hud.frostEnabled ? (hud.wipersOn ? 'ВКЛ' : 'ВЫКЛ') : '—'}
+                  </button>
+                </div>
+              </div>
+
               <div className="rounded-xl border border-slate-400/15 bg-[#0a101d] p-4 text-xs text-slate-300">
                 <div className="mb-2 font-semibold text-white">Управление</div>
                 <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
@@ -458,17 +545,14 @@ export function SettingsModal({
                   <span>Shift — сцепление</span>
                   <span>I — старт / стоп двигателя</span>
                   <span>F (удерж.) — лебёдка (мышью)</span>
-                  <span>H — понижайка · X — блокировка</span>
-                  <span>V — цепи · O — давление шин</span>
-                  <span>U — печка · T — ретро-радио</span>
-                  <span>L — фары / люстра · J — дворники</span>
+                  <span>L — фары / люстра · T — радио</span>
                   <span>G — большая карта и телепорт</span>
                   <span>B — гараж и тюнинг (везде)</span>
                   <span>C — камера (салон с зеркалом)</span>
                   <span>Y — прицепить / отцепить прицеп</span>
                   <span>Мышь (зажать) — свободный обзор</span>
                   <span>Колёсико / щипок — приблизить камеру</span>
-                  <span>K — канистра · Tab — режим HUD</span>
+                  <span>Tab — режим HUD</span>
                 </div>
               </div>
 

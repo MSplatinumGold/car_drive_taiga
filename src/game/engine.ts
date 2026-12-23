@@ -8,8 +8,6 @@ import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { TaigaAudioEngine } from './audio';
 import { buildCarRig, buildTrailerRig, CarRig, createCargoObject, TrailerRig } from './carBuilder';
 import {
-  CARGO_TEMPLATES,
-  DELIVERY_ORDERS,
   getLocationById,
   GRAPHICS_PRESETS,
   RADIO_LABELS,
@@ -29,11 +27,8 @@ import {
 } from './storage';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import type {
-  ActiveOrderState,
   AudioSettings,
   CameraMode,
-  DamageState,
-  DeliveryOrder,
   GamePhase,
   GraphicsPresetId,
   GraphicsSettings,
@@ -265,8 +260,6 @@ export class TaigaGameEngine {
   private radioMode: RadioMode = 'off';
   private mirrorRT: THREE.WebGLRenderTarget | null = null;
   private rearCam: THREE.PerspectiveCamera;
-  private activeOrder: ActiveOrderState | null = null;
-  private orderTimerSec = 0;
 
   // Input state
   private held = new Set<string>();
@@ -427,33 +420,13 @@ export class TaigaGameEngine {
 
     // Physics
     this.physics = new VehiclePhysics(this.world, {
-      onImpact: (strength, localPt, isFront) => {
-        this.shakeIntensity = Math.min(1.0, this.shakeIntensity + strength * 0.85);
-        if (strength > 0.55) {
-          this.hitstopTimer = 0.04;
-        }
-        this.carRig.applyDent({
-          lx: localPt.x,
-          ly: localPt.y,
-          lz: localPt.z,
-          strength: strength * (this.physics.owned.upgrades.bumper ? 0.55 : 1),
-        });
+      onImpact: (strength) => {
+        this.shakeIntensity = Math.min(1.0, this.shakeIntensity + strength * 0.65);
         this.audio.playImpact(strength);
-        if (strength > 0.45 && isFront) {
-          this.showToast('Сильный удар по передней части!', 'warn');
-        }
       },
       onGearShift: () => this.audio.playGearShift(),
-      onStall: () => {
-        this.audio.playStall();
-        this.showToast('Двигатель заглох! Нажмите I для запуска', 'warn');
-      },
-      onCargoDrop: (kind) => {
-        this.audio.playImpact(0.45);
-        const label = CARGO_TEMPLATES[kind].label;
-        this.showToast(`Сорвался груз: ${label}! Подберите (P)`, 'bad');
-        this.syncCargoVisuals();
-      },
+      onStall: () => {},
+      onCargoDrop: () => {},
       onBranchSnap: () => {
         this.audio.playBranchSnap();
       },
@@ -760,11 +733,26 @@ export class TaigaGameEngine {
       this.snow.configure(next.trackMode, next.snowParticles, next.sprayParticles, this.textures);
     }
 
+    if (!this.isCabinFrostEnabled()) {
+      this.frostLevel = 0;
+    }
+
     this.rebuildHeadlightSpots();
     this.applyGraphicsSizingAndComposer();
     this.applyAtmosphere();
     this.syncCargoVisuals();
     this.persistAndNotify();
+  }
+
+  public isCabinFrostEnabled(): boolean {
+    const p = this.save.graphics.preset;
+    return (
+      p === 'high' ||
+      p === 'ultra' ||
+      (p === 'custom' &&
+        this.save.graphics.materialTier === 'physical' &&
+        this.save.graphics.shadowMapSize >= 2048)
+    );
   }
 
   public setPreset(preset: Exclude<GraphicsPresetId, 'custom'>): void {
@@ -942,12 +930,20 @@ export class TaigaGameEngine {
       this.lightMode = ((this.lightMode + 1) % 3) as LightMode;
       this.audio.playClick(this.lightMode > 0);
     } else if (action === 'wipers') {
-      this.wipersOn = !this.wipersOn;
-      this.audio.playClick(this.wipersOn);
+      if (!this.isCabinFrostEnabled()) {
+        this.showToast('Дворники доступны с графики «Высокая»', 'info');
+      } else {
+        this.wipersOn = !this.wipersOn;
+        this.audio.playClick(this.wipersOn);
+      }
     } else if (action === 'heater') {
-      this.heaterOn = !this.heaterOn;
-      this.audio.playClick(this.heaterOn);
-      this.showToast(this.heaterOn ? 'Печка ВКЛ — стекло оттаивает' : 'Печка ВЫКЛ — стекло замёрзнет', 'info');
+      if (!this.isCabinFrostEnabled()) {
+        this.showToast('Печка и иней доступны с графики «Высокая»', 'info');
+      } else {
+        this.heaterOn = !this.heaterOn;
+        this.audio.playClick(this.heaterOn);
+        this.showToast(this.heaterOn ? 'Печка ВКЛ — стекло оттаивает' : 'Печка ВЫКЛ — стекло замёрзнет', 'info');
+      }
     } else if (action === 'tires') {
       this.physics.lowTirePressure = !this.physics.lowTirePressure;
       this.audio.playClick(this.physics.lowTirePressure);
@@ -961,38 +957,10 @@ export class TaigaGameEngine {
       this.audio.setRadioMode(this.radioMode);
       this.audio.playClick(this.radioMode !== 'off');
       this.showToast(`Магнитола: ${RADIO_LABELS[this.radioMode]}`, 'info');
-    } else if (action === 'can') {
-      this.useJerrycan();
-    } else if (action === 'pickup') {
-      const picked = this.physics.tryPickupNearestCargo();
-      if (picked) {
-        this.audio.playClick(true);
-        this.showToast(`Подобран груз: ${CARGO_TEMPLATES[picked].label}`, 'good');
-        this.syncCargoVisuals();
-      }
     } else if (action === 'tow') {
       this.towToSawmill();
     }
     this.emitHud();
-  }
-
-  private useJerrycan(): void {
-    const owned = this.physics.owned;
-    if (owned.jerrycans <= 0) {
-      this.showToast('Нет запасных канистр!', 'warn');
-      return;
-    }
-    const cap = this.physics.getFuelCapacity();
-    if (owned.fuel >= cap - 1) {
-      this.showToast('Бак уже полный', 'info');
-      return;
-    }
-    owned.jerrycans -= 1;
-    owned.fuel = Math.min(cap, owned.fuel + 20);
-    this.carRig.spareCanMesh.visible = owned.jerrycans > 0;
-    this.audio.playDeliverySuccess();
-    this.showToast('Залито +20 л из канистры!', 'good');
-    this.persistAndNotify();
   }
 
   public towToSawmill(): void {
@@ -1035,9 +1003,6 @@ export class TaigaGameEngine {
     const info = UPGRADE_CATALOG.find((u) => u.id === id);
     if (!info) return;
     owned.upgrades[id] = true;
-    if (id === 'extra_tank') {
-      owned.fuel = Math.min(this.physics.getFuelCapacity(), owned.fuel + 20);
-    }
     if (id === 'chains') {
       this.physics.chainsEquipped = true;
     }
@@ -1046,79 +1011,6 @@ export class TaigaGameEngine {
     this.audio.playDeliverySuccess();
     this.showToast(`Установлено бесплатно: ${info.name}`, 'good');
     this.persistAndNotify();
-  }
-
-  public refuelFull(): void {
-    const owned = this.save.vehicles[this.save.activeVehicle];
-    const cap = this.physics.getFuelCapacity();
-    if (owned.fuel >= cap - 0.5) {
-      this.showToast('Бак уже полный', 'info');
-      return;
-    }
-    owned.fuel = cap;
-    this.audio.playClick(true);
-    this.showToast('Бак заправлен бесплатно', 'good');
-    this.persistAndNotify();
-  }
-
-  public buyJerrycan(): void {
-    const owned = this.save.vehicles[this.save.activeVehicle];
-    if (owned.jerrycans >= 4) {
-      this.showToast('Максимум 4 канистры в запасе', 'info');
-      return;
-    }
-    owned.jerrycans += 1;
-    this.carRig.spareCanMesh.visible = true;
-    this.audio.playClick(true);
-    this.showToast('Добавлена канистра топлива (+20 л)', 'good');
-    this.persistAndNotify();
-  }
-
-  public repairPart(part: keyof DamageState | 'all'): void {
-    const owned = this.save.vehicles[this.save.activeVehicle];
-    const parts: Array<keyof DamageState> =
-      part === 'all' ? ['body', 'engine', 'suspension', 'transmission', 'fuelTank'] : [part];
-    for (const p of parts) {
-      owned.damage[p] = 100;
-      if (p === 'body') {
-        owned.dents = [];
-        owned.snowCoat = 0.02;
-        this.carRig.resetDents();
-      }
-    }
-    this.audio.playDeliverySuccess();
-    this.showToast('Ремонт выполнен бесплатно', 'good');
-    this.persistAndNotify();
-  }
-
-  public acceptOrder(order: DeliveryOrder): void {
-    this.activeOrder = {
-      order,
-      startedAtSec: this.totalTimeSec,
-      itemsRemainingOnRack: order.items.length,
-      itemsDropped: 0,
-      itemsLost: 0,
-      delivered: false,
-    };
-    this.orderTimerSec = 0;
-    this.physics.setOrderCargo(order.items);
-    this.syncCargoVisuals();
-    this.phase = 'playing';
-    this.audio.playClick(true);
-    this.showToast(`Заказ принят: ${order.title}`, 'good');
-    this.emitHud();
-  }
-
-  public cancelOrder(): void {
-    this.activeOrder = null;
-    this.physics.clearOrderCargo();
-    this.syncCargoVisuals();
-    this.showToast('Заказ отменён — свободная езда', 'info');
-    this.emitHud();
-  }
-
-  public getAvailableOrders(): DeliveryOrder[] {
-    return DELIVERY_ORDERS;
   }
 
   public getRoadPolylines(): Array<Array<{ x: number; z: number }>> {
@@ -1193,36 +1085,6 @@ export class TaigaGameEngine {
     return null;
   }
 
-  private checkDeliveryArrival(): void {
-    if (!this.activeOrder) return;
-    const dest = getLocationById(this.activeOrder.order.destination);
-    const d = Math.hypot(this.physics.pos.x - dest.x, this.physics.pos.z - dest.z);
-    if (d < dest.radius * 0.85 && Math.abs(this.physics.speedKmh) < 22) {
-      const attached = this.physics.rackCargo.filter((c) => c.attached).length;
-      const total = this.activeOrder.order.items.length;
-      const ratio = total > 0 ? attached / total : 1;
-      const timeBonus =
-        this.orderTimerSec <= this.activeOrder.order.bonusTimeSec && ratio === 1
-          ? Math.round(this.activeOrder.order.rewardRub * 0.25)
-          : 0;
-      const payout = Math.round(this.activeOrder.order.rewardRub * ratio) + timeBonus;
-
-      this.save.money += payout;
-      this.save.completedDeliveries += 1;
-      this.audio.playDeliverySuccess();
-      this.showToast(
-        ratio === 1
-          ? `Доставлено идеально! +${payout} ₽${timeBonus ? ` (бонус ${timeBonus} ₽)` : ''}`
-          : `Доставлено ${attached}/${total} грузов: +${payout} ₽`,
-        ratio === 1 ? 'good' : 'warn'
-      );
-      this.activeOrder = null;
-      this.physics.clearOrderCargo();
-      this.syncCargoVisuals();
-      this.persistAndNotify();
-    }
-  }
-
   // --- Events ---
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (e.repeat && (e.code === 'KeyQ' || e.code === 'KeyE' || e.code === 'KeyC' || e.code === 'KeyH' || e.code === 'KeyX' || e.code === 'KeyV' || e.code === 'KeyL' || e.code === 'KeyJ' || e.code === 'KeyB' || e.code === 'KeyI' || e.code === 'Tab' || e.code === 'Escape')) {
@@ -1263,8 +1125,6 @@ export class TaigaGameEngine {
     else if (e.code === 'KeyL') this.triggerAction('lights');
     else if (e.code === 'KeyJ') this.triggerAction('wipers');
     else if (e.code === 'KeyI') this.triggerAction('engine');
-    else if (e.code === 'KeyK') this.triggerAction('can');
-    else if (e.code === 'KeyP') this.triggerAction('pickup');
     else if (e.code === 'KeyR') this.triggerAction('tow');
     else if (e.code === 'KeyU') this.triggerAction('heater');
     else if (e.code === 'KeyO') this.triggerAction('tires');
@@ -1531,10 +1391,6 @@ export class TaigaGameEngine {
           this.accumulator -= FIXED_DT;
         }
       }
-      if (this.activeOrder) {
-        this.orderTimerSec += dt;
-        this.checkDeliveryArrival();
-      }
     } else if (this.phase === 'title') {
       // Gentle idling engine on title screen
       this.physics.rpm = this.physics.spec.idleRpm + Math.sin(this.totalTimeSec * 2.2) * 28;
@@ -1601,13 +1457,13 @@ export class TaigaGameEngine {
       speedKmh: this.physics.speedKmh,
       rpm: this.physics.rpm,
       redlineRpm: this.physics.spec.redlineRpm,
-      fuelFrac: this.physics.owned.fuel / this.physics.getFuelCapacity(),
-      tempC: this.physics.engineTempC,
+      fuelFrac: 1,
+      tempC: 86,
       gear: this.physics.gear,
       lowRange: this.physics.lowRange,
       diffLock: this.physics.diffLock,
       chainsEquipped: this.physics.chainsEquipped,
-      wipersOn: this.wipersOn,
+      wipersOn: this.isCabinFrostEnabled() && this.wipersOn,
       dt,
       timeSec: this.totalTimeSec,
       weatherFogFactor: fogFac,
@@ -1666,15 +1522,7 @@ export class TaigaGameEngine {
       }
     }
 
-    // Update active delivery waypoint pillar
-    if (this.activeOrder) {
-      const dest = getLocationById(this.activeOrder.order.destination);
-      this.env.waypointGroup.visible = true;
-      this.env.waypointGroup.position.set(dest.x, this.world.sampleHeight(dest.x, dest.z), dest.z);
-      this.env.waypointGroup.rotation.y += dt * 0.9;
-    } else {
-      this.env.waypointGroup.visible = false;
-    }
+    this.env.waypointGroup.visible = false;
 
     // Blink radio tower beacons at Weather Station & Northern Radio Hub
     const beaconColor = Math.sin(this.totalTimeSec * 4.5) > 0.2 ? 0xff3b30 : 0x450a0a;
@@ -1717,10 +1565,10 @@ export class TaigaGameEngine {
       }
     }
 
-    // Windshield frost buildup & heater defroster simulation (no icing in autumn!)
+    // Windshield frost buildup & heater defroster (active ONLY on High/Ultra graphics!)
     if (this.phase === 'playing') {
-      if (this.save.season === 'autumn') {
-        this.frostLevel = Math.max(0, this.frostLevel - dt * 0.25);
+      if (!this.isCabinFrostEnabled() || this.save.season === 'autumn') {
+        this.frostLevel = Math.max(0, this.frostLevel - dt * 0.45);
       } else {
         const seasonFrostMult = this.save.season === 'thaw' ? 0.35 : 1.0;
         const baseFrost =
@@ -1779,7 +1627,6 @@ export class TaigaGameEngine {
 
     // Snow / sleet / rain effects
     this._v2.copy(this.carRig.exhaustLocal).applyQuaternion(this.physics.quat).add(this.physics.pos);
-    this._v3.copy(this.carRig.engineSmokeLocal).applyQuaternion(this.physics.quat).add(this.physics.pos);
     this.snow.update({
       dt,
       renderer: this.renderer,
@@ -1792,9 +1639,7 @@ export class TaigaGameEngine {
       season: this.save.season,
       world: this.world,
       exhaustWorld: this._v2,
-      engineSmokeWorld: this._v3,
       engineRunning: this.physics.engineRunning,
-      engineDamage: this.physics.owned.damage.engine,
       throttle,
       isSoftwareGl: this.isSoftwareGl,
     });
@@ -1996,9 +1841,7 @@ export class TaigaGameEngine {
 
   private emitHud(): void {
     const owned = this.physics.owned;
-    const targetLoc = this.activeOrder
-      ? getLocationById(this.activeOrder.order.destination)
-      : getLocationById('sawmill');
+    const targetLoc = getLocationById('sawmill');
     const dx = targetLoc.x - this.physics.pos.x;
     const dz = targetLoc.z - this.physics.pos.z;
     const dist = Math.hypot(dx, dz);
@@ -2038,25 +1881,21 @@ export class TaigaGameEngine {
         this.held.has('KeyS') || this.held.has('ArrowDown') ? 1 : this.touch.brake,
       handbrake: this.held.has('Space') || this.touch.handbrake,
       engineRunning: this.physics.engineRunning,
-      stalled: this.physics.stalled,
       turboBoost: this.physics.turboBoost,
-      engineTempC: Math.round(this.physics.engineTempC),
-      fuelL: Math.round(owned.fuel * 10) / 10,
-      fuelCapacityL: this.physics.getFuelCapacity(),
-      jerrycans: owned.jerrycans,
       lowRange: this.physics.lowRange,
       diffLock: this.physics.diffLock,
       chainsEquipped: this.physics.chainsEquipped,
       chainsOwned: owned.upgrades.chains,
       lowTirePressure: this.physics.lowTirePressure,
       heaterOn: this.heaterOn,
-      frostLevel: this.frostLevel,
+      frostLevel: this.isCabinFrostEnabled() ? this.frostLevel : 0,
+      frostEnabled: this.isCabinFrostEnabled(),
       radioMode: this.radioMode,
       activeEventLabel: this.physics.activeEventLabel,
       nearestLocationName: `${nearestLoc.shortName} · ${Math.round(nearestDist)} м`,
       lightMode: this.lightMode,
       hasLightbar: owned.upgrades.lightbar,
-      wipersOn: this.wipersOn,
+      wipersOn: this.isCabinFrostEnabled() && this.wipersOn,
       surface: this.physics.dominantSurface,
       snowDepth: this.physics.dominantSnowDepth,
       boggedFactor: this.physics.boggedFactor,
@@ -2065,25 +1904,13 @@ export class TaigaGameEngine {
         this.phase === 'playing' &&
         this.physics.findBestWinchAnchor(this.pointerMoved ? this.raycaster.ray : null) !== null,
       winchDistance: Math.round(this.physics.winchDistance * 10) / 10,
-      damage: { ...owned.damage },
       snowCoat: owned.snowCoat,
       x: this.physics.pos.x,
       z: this.physics.pos.z,
       headingRad: heading,
       nearLocation: this.findNearLocation(),
-      activeOrder: this.activeOrder
-        ? {
-            ...this.activeOrder,
-            itemsRemainingOnRack: attached,
-            itemsDropped: this.physics.droppedCargo.length,
-          }
-        : null,
-      orderElapsedSec: this.orderTimerSec,
       distanceToTarget: Math.round(dist),
       headingToTargetRad: relAngle,
-      nearbyDroppedCargo: this.physics.getNearestDroppedCargo(),
-      money: this.save.money,
-      completedDeliveries: this.save.completedDeliveries,
       cameraMode: this.cameraMode,
       hudMode: this.save.hudMode,
       mobileHud: this.save.mobileHud,

@@ -3,7 +3,6 @@ import { CARGO_TEMPLATES, VEHICLE_SPECS } from './constants';
 import type { ProceduralTextureSet } from './textures';
 import type {
   CargoKind,
-  DentRecord,
   LightMode,
   MaterialTier,
   VehicleId,
@@ -41,15 +40,12 @@ export interface CarRig {
   cargoRackGroup: THREE.Group;
   contactShadow: THREE.Mesh;
   exhaustLocal: THREE.Vector3;
-  engineSmokeLocal: THREE.Vector3;
   cockpitCamLocal: THREE.Vector3;
   hoodCamLocal: THREE.Vector3;
   rearviewMirrorMesh: THREE.Mesh;
   mirrorMat: THREE.MeshBasicMaterial;
   rackTopY: number;
   rackCenterZ: number;
-  applyDent: (dent: DentRecord) => void;
-  resetDents: () => void;
   updateVisuals: (params: {
     snowCoat: number;
     lightMode: LightMode;
@@ -322,36 +318,22 @@ export function buildCarRig(
     })
   ) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
 
-  // --- Deformable lower body panels (for real denting on impacts!) ---
-  const deformableMeshes: Array<{
-    geo: THREE.BufferGeometry;
-    orig: Float32Array;
-    offset: THREE.Vector3;
-  }> = [];
-
-  const addDeformableBox = (
+  // Панели кузова без деформации — минимальное число полигонов и без копий вершин в RAM
+  const addBodyBox = (
     w: number,
     h: number,
     d: number,
     px: number,
     py: number,
     pz: number,
-    mat: THREE.Material,
-    segsX = 4,
-    segsY = 3,
-    segsZ = 5
+    mat: THREE.Material
   ) => {
-    const geo = track(new THREE.BoxGeometry(w, h, d, segsX, segsY, segsZ));
+    const geo = track(new THREE.BoxGeometry(w, h, d));
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(px, py, pz);
     mesh.castShadow = castShadows;
     mesh.receiveShadow = castShadows;
     bodyGroup.add(mesh);
-    deformableMeshes.push({
-      geo,
-      orig: new Float32Array(geo.attributes.position.array as Float32Array),
-      offset: new THREE.Vector3(px, py, pz),
-    });
     return mesh;
   };
 
@@ -391,7 +373,7 @@ export function buildCarRig(
   if (isBuhanka || isKamaz) {
     // Classic rounded bread-loaf or tall KamAZ cab-over flat nose below windshield
     const noseDepth = isKamaz ? 0.42 : 0.34;
-    addDeformableBox(W, beltY - floorY, noseDepth, 0, (beltY + floorY) * 0.5, frontZ - noseDepth * 0.45, paintMat, 5, 3, 2);
+    addBodyBox(W, beltY - floorY, noseDepth, 0, (beltY + floorY) * 0.5, frontZ - noseDepth * 0.45, paintMat);
     const noseLip = new THREE.Mesh(
       track(new THREE.BoxGeometry(W + 0.02, isKamaz ? 0.09 : 0.055, 0.07)),
       darkTrimMat
@@ -409,7 +391,7 @@ export function buildCarRig(
     }
   } else {
     const hoodW = isZil ? W * 0.58 : W;
-    addDeformableBox(hoodW, beltY - floorY - 0.02, frontLen, 0, (beltY + floorY) * 0.5, frontMidZ, paintMat, 5, 3, 5);
+    addBodyBox(hoodW, beltY - floorY - 0.02, frontLen, 0, (beltY + floorY) * 0.5, frontMidZ, paintMat);
 
     // Slightly domed hood top plate
     const hoodTop = new THREE.Mesh(
@@ -558,7 +540,7 @@ export function buildCarRig(
   } else {
     const rearLen = Math.max(0.24, rearTubFrontZ - rearZ);
     const rearMidZ = (rearTubFrontZ + rearZ) * 0.5;
-    addDeformableBox(W, beltY - floorY, rearLen, 0, (beltY + floorY) * 0.5, rearMidZ, paintMat, 4, 3, 4);
+    addBodyBox(W, beltY - floorY, rearLen, 0, (beltY + floorY) * 0.5, rearMidZ, paintMat);
   }
 
   // 4. Lower cabin doors (left & right walls — HOLLOW INSIDE so driver sits in open air!)
@@ -567,17 +549,14 @@ export function buildCarRig(
   const doorH = beltY - floorY;
   const doorThick = 0.11;
   for (const sx of [-1, 1]) {
-    addDeformableBox(
+    addBodyBox(
       doorThick,
       doorH,
       doorLen,
       sx * (halfW - doorThick * 0.5),
       floorY + doorH * 0.5,
       doorMidZ,
-      paintMat,
-      2,
-      3,
-      5
+      paintMat
     );
 
     // Classic side chrome molding strip (cars only)
@@ -1126,7 +1105,7 @@ export function buildCarRig(
   // Flat strapped spare jerrycan tucked neatly inside the roof rack!
   const spareCanMesh = buildCargoMesh('jerrycan', tier, tex) as THREE.Group;
   spareCanMesh.position.set(-rackW * 0.28, roofY + 0.16, roofRearZ + 0.34);
-  spareCanMesh.visible = owned.jerrycans > 0;
+  spareCanMesh.visible = false;
   bodyGroup.add(spareCanMesh);
 
   // Expedition roofbox upgrade (sleek aerodynamic cargo pod!)
@@ -1440,41 +1419,6 @@ export function buildCarRig(
   contactShadow.rotation.x = -Math.PI / 2;
   root.add(contactShadow);
 
-  // Deformation helper affecting outer panels cleanly without breaking cockpit!
-  const applyDent = (dent: DentRecord) => {
-    const radius = 0.72;
-    const pushDepth = 0.14 * dent.strength;
-    for (const dm of deformableMeshes) {
-      const pos = dm.geo.attributes.position;
-      let modified = false;
-      for (let i = 0; i < pos.count; i++) {
-        const vx = pos.getX(i) + dm.offset.x;
-        const vy = pos.getY(i) + dm.offset.y;
-        const vz = pos.getZ(i) + dm.offset.z;
-        const d = Math.hypot(vx - dent.lx, vy - dent.ly, vz - dent.lz);
-        if (d < radius) {
-          const falloff = (1 - d / radius) * (1 - d / radius);
-          const dirLen = Math.hypot(vx, vy - 0.35, vz) || 1;
-          pos.setXYZ(
-            i,
-            pos.getX(i) - (vx / dirLen) * pushDepth * falloff,
-            pos.getY(i) - ((vy - 0.35) / dirLen) * pushDepth * falloff * 0.35,
-            pos.getZ(i) - (vz / dirLen) * pushDepth * falloff
-          );
-          modified = true;
-        }
-      }
-      if (modified) {
-        pos.needsUpdate = true;
-        dm.geo.computeVertexNormals();
-      }
-    }
-  };
-
-  for (const dent of owned.dents) {
-    applyDent(dent);
-  }
-
   let wiperPhase = 0;
 
   return {
@@ -1508,7 +1452,6 @@ export function buildCarRig(
     cargoRackGroup,
     contactShadow,
     exhaustLocal,
-    engineSmokeLocal: new THREE.Vector3(0, beltY + 0.1, isBuhanka || isKamaz ? frontZ - 0.2 : frontMidZ),
     // Positioned cleanly inside open cabin with full view over hood, dials & rearview mirror!
     cockpitCamLocal: new THREE.Vector3(
       driverX,
@@ -1524,14 +1467,6 @@ export function buildCarRig(
     mirrorMat,
     rackTopY,
     rackCenterZ: roofMidZ,
-    applyDent,
-    resetDents: () => {
-      for (const dm of deformableMeshes) {
-        dm.geo.attributes.position.array.set(dm.orig);
-        dm.geo.attributes.position.needsUpdate = true;
-        dm.geo.computeVertexNormals();
-      }
-    },
     updateVisuals: (p) => {
       snowOverlayMat.opacity = Math.min(0.75, p.snowCoat * 0.68);
 

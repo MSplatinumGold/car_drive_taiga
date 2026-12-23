@@ -110,29 +110,10 @@ export interface AudioSettings {
   sfxVolume: number; // 0 .. 1
 }
 
-export interface DamageState {
-  body: number; // 0..100
-  engine: number; // 0..100
-  suspension: number; // 0..100
-  transmission: number; // 0..100
-  fuelTank: number; // 0..100
-}
-
-export interface DentRecord {
-  lx: number;
-  ly: number;
-  lz: number;
-  strength: number;
-}
-
 export interface VehicleOwnedState {
   color: string;
   upgrades: Record<UpgradeId, boolean>;
-  damage: DamageState;
-  fuel: number; // liters
-  jerrycans: number; // spare cans on rack/trunk
   snowCoat: number; // 0..1 accumulated snow/mud
-  dents: DentRecord[];
 }
 
 export type CargoKind = 'crate' | 'jerrycan' | 'barrel' | 'generator';
@@ -143,26 +124,6 @@ export interface CargoTemplate {
   massKg: number;
   fragility: number; // 0.5..1.5
   color: number;
-}
-
-export interface DeliveryOrder {
-  id: string;
-  title: string;
-  destination: LocationId;
-  rewardRub: number;
-  bonusTimeSec: number;
-  items: CargoKind[];
-  description: string;
-  weatherHint: WeatherType;
-}
-
-export interface ActiveOrderState {
-  order: DeliveryOrder;
-  startedAtSec: number;
-  itemsRemainingOnRack: number;
-  itemsDropped: number;
-  itemsLost: number;
-  delivered: boolean;
 }
 
 export interface WorldLocation {
@@ -177,8 +138,6 @@ export interface WorldLocation {
 }
 
 export interface SaveState {
-  money: number;
-  completedDeliveries: number;
   activeVehicle: VehicleId;
   vehicles: Record<VehicleId, VehicleOwnedState>;
   graphics: GraphicsSettings;
@@ -236,14 +195,6 @@ export interface VehicleSpec {
   hitchOffsetZ: number; // rear hitch point behind origin
 }
 
-export interface DroppedCargoSnapshot {
-  id: number;
-  kind: CargoKind;
-  x: number;
-  z: number;
-  distance: number;
-}
-
 export interface HudSnapshot {
   phase: GamePhase;
   fps: number;
@@ -259,12 +210,7 @@ export interface HudSnapshot {
   brake: number;
   handbrake: boolean;
   engineRunning: boolean;
-  stalled: boolean;
   turboBoost: number; // 0..1.2
-  engineTempC: number;
-  fuelL: number;
-  fuelCapacityL: number;
-  jerrycans: number;
   lowRange: boolean;
   diffLock: boolean;
   chainsEquipped: boolean;
@@ -272,6 +218,7 @@ export interface HudSnapshot {
   lowTirePressure: boolean;
   heaterOn: boolean;
   frostLevel: number; // 0..1 windshield frost
+  frostEnabled: boolean; // only active on high/ultra presets
   radioMode: RadioMode;
   activeEventLabel: string | null;
   lightMode: LightMode;
@@ -283,20 +230,14 @@ export interface HudSnapshot {
   winchActive: boolean;
   winchAnchorAvailable: boolean;
   winchDistance: number;
-  damage: DamageState;
   snowCoat: number;
   x: number;
   z: number;
   headingRad: number;
   nearLocation: LocationId | null;
   nearestLocationName: string;
-  activeOrder: ActiveOrderState | null;
-  orderElapsedSec: number;
   distanceToTarget: number;
   headingToTargetRad: number; // relative angle in rad
-  nearbyDroppedCargo: DroppedCargoSnapshot | null;
-  money: number;
-  completedDeliveries: number;
   cameraMode: CameraMode;
   hudMode: HudMode;
   mobileHud: 'auto' | 'on' | 'off';

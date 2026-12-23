@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { CARGO_TEMPLATES, SURFACE_PHYSICS, VEHICLE_SPECS } from './constants';
 import type {
   CargoKind,
-  DamageState,
   GearboxMode,
   SeasonType,
   SurfaceType,
@@ -120,9 +119,7 @@ export class VehiclePhysics {
   public gear = 0; // -1=R, 0=N, 1..5
   public rpm = 900;
   public engineRunning = true;
-  public stalled = false;
   public turboBoost = 0;
-  public engineTempC = 82;
   public lowRange = false;
   public diffLock = false;
   public chainsEquipped = false;
@@ -141,7 +138,6 @@ export class VehiclePhysics {
   public winchDistance = 0;
   public shiftCooldown = 0;
   public autoShiftTimer = 0;
-  public stallTimer = 0;
   public lastImpactCooldown = 0;
   public shiftKick = 0; // brief Forza/NFS FOV punch on upshift
 
@@ -231,10 +227,6 @@ export class VehiclePhysics {
     }
   }
 
-  public getFuelCapacity(): number {
-    return this.spec.fuelCapacityL + (this.owned.upgrades.extra_tank ? 20 : 0);
-  }
-
   public resetAt(x: number, z: number, headingRad: number): void {
     const gy = this.world.sampleHeight(x, z);
     const lift = this.owned.upgrades.lift ? 0.06 : 0;
@@ -246,8 +238,7 @@ export class VehiclePhysics {
     this.angVel.set(0, 0, 0);
     this.gear = 0;
     this.rpm = this.spec.idleRpm;
-    this.engineRunning = this.owned.fuel > 0.05 && this.owned.damage.engine > 4;
-    this.stalled = false;
+    this.engineRunning = true;
     this.turboBoost = 0;
     this.steerCurrent = 0;
     this.winchActive = false;
@@ -326,15 +317,9 @@ export class VehiclePhysics {
   public toggleEngine(): boolean {
     if (this.engineRunning) {
       this.engineRunning = false;
-      this.stalled = false;
-      return false;
-    }
-    if (this.owned.fuel <= 0.05 || this.owned.damage.engine <= 4) {
-      this.cb.onStall();
       return false;
     }
     this.engineRunning = true;
-    this.stalled = false;
     this.rpm = Math.max(this.rpm, this.spec.idleRpm);
     return true;
   }
@@ -538,8 +523,7 @@ export class VehiclePhysics {
 
     const cargoMass = this.getAttachedCargoMass();
     const trailerMass = this.trailerAttached ? 920 : 0;
-    const fuelMass = this.owned.fuel * 0.74;
-    const totalMass = this.spec.massKg + cargoMass + fuelMass + trailerMass * 0.55;
+    const totalMass = this.spec.massKg + cargoMass + trailerMass * 0.42;
     const invMass = 1 / totalMass;
 
     // Effective inertia tensor (heavy roof cargo boosts roll inertia!)
@@ -551,19 +535,13 @@ export class VehiclePhysics {
     this.speedKmh = fwdSpeed * 3.6;
     const absSpeed = Math.abs(fwdSpeed);
 
-    // 2. Per-vehicle speed-sensitive steering + damaged suspension pull
-    const speedFactor = 1 / (1 + absSpeed * 0.024);
-    const suspPull =
-      this.owned.damage.suspension < 85
-        ? ((100 - this.owned.damage.suspension) / 100) * 0.09
-        : 0;
-    const targetSteer =
-      THREE.MathUtils.clamp(
-        -input.steer * this.spec.maxSteerAngle * (0.62 + 0.38 * speedFactor) * input.steeringSensitivity +
-          suspPull,
-        -this.spec.maxSteerAngle,
-        this.spec.maxSteerAngle
-      );
+    // 2. Per-vehicle speed-sensitive steering (pure chill mode — zero damage pull!)
+    const speedFactor = 1 / (1 + absSpeed * 0.022);
+    const targetSteer = THREE.MathUtils.clamp(
+      -input.steer * this.spec.maxSteerAngle * (0.62 + 0.38 * speedFactor) * input.steeringSensitivity,
+      -this.spec.maxSteerAngle,
+      this.spec.maxSteerAngle
+    );
     const steerRate =
       (Math.abs(targetSteer) > Math.abs(this.steerCurrent) ? 13.5 : 16.5) *
       this.spec.steeringResponse;
@@ -619,17 +597,18 @@ export class VehiclePhysics {
           this.autoShiftTimer = 0.28;
           this.cb.onGearShift();
         } else if (this.autoShiftTimer <= 0 && this.gear >= 1) {
-          if (this.rpm > this.spec.redlineRpm * 0.8 && this.gear < 5 && this.maxSlip < 0.6) {
+          // Shift smoothly through all 5 gears even while drifting/spinning on snow!
+          if (this.rpm > this.spec.redlineRpm * 0.86 && this.gear < 5) {
             this.gear++;
             this.shiftKick = 1.0;
-            this.autoShiftTimer = 0.42;
+            this.autoShiftTimer = 0.28;
             this.cb.onGearShift();
           } else if (
-            (this.rpm < this.spec.redlineRpm * 0.34 || absSpeed < 2.2) &&
+            (this.rpm < this.spec.redlineRpm * 0.36 || absSpeed < 2.2) &&
             this.gear > 1
           ) {
             this.gear--;
-            this.autoShiftTimer = 0.36;
+            this.autoShiftTimer = 0.26;
             this.cb.onGearShift();
           }
         }
@@ -668,103 +647,59 @@ export class VehiclePhysics {
     const avgWheelOmega = drivenCount > 0 ? drivenOmegaSum / drivenCount : 0;
     const coupledRpm = Math.abs(avgWheelOmega * totalRatio) * (60 / (Math.PI * 2));
 
-    // Forza Horizon 4-style progressive torque curve (diesels peak low & pull hard!)
-    const engHealth = 0.4 + 0.6 * (this.owned.damage.engine / 100);
+    // Progressive torque curve (no wear, no fuel drain, no stalling — pure chill speed!)
     const hasTurbo = this.owned.upgrades.turbo;
-    const rpmNorm = THREE.MathUtils.clamp(this.rpm / this.spec.redlineRpm, 0, 1.05);
+    const rpmNorm = THREE.MathUtils.clamp(this.rpm / this.spec.redlineRpm, 0, 1.06);
     const baseCurve = this.spec.isDiesel
-      ? 0.82 + 0.26 * Math.sin(Math.min(1, rpmNorm * 1.15) * Math.PI * 0.78)
-      : 0.66 + 0.42 * Math.sin(Math.min(1, rpmNorm) * Math.PI * 0.92);
-    const revLimiter = this.rpm >= this.spec.redlineRpm ? 0.14 : 1.0;
+      ? 0.88 + 0.24 * Math.sin(Math.min(1, rpmNorm * 1.15) * Math.PI * 0.78)
+      : 0.78 + 0.38 * Math.sin(Math.min(1, rpmNorm) * Math.PI * 0.92);
+    const revLimiter = this.rpm >= this.spec.redlineRpm * 1.03 ? 0.55 : 1.0;
 
     if (this.engineRunning) {
       const boostTarget =
-        hasTurbo && effectiveThrottle > 0.25 && this.rpm > 2100
+        hasTurbo && effectiveThrottle > 0.2 && this.rpm > 1800
           ? THREE.MathUtils.clamp(
-              ((this.rpm - 2100) / (this.spec.redlineRpm - 2100)) * effectiveThrottle * 1.15,
+              ((this.rpm - 1800) / (this.spec.redlineRpm - 1800)) * effectiveThrottle * 1.2,
               0,
-              1.15
+              1.2
             )
           : 0;
       this.turboBoost = THREE.MathUtils.lerp(
         this.turboBoost,
         boostTarget,
-        1 - Math.exp(-(boostTarget > this.turboBoost ? 3.2 : 7.5) * dt)
+        1 - Math.exp(-(boostTarget > this.turboBoost ? 4.2 : 7.5) * dt)
       );
 
       if (this.gear === 0 || clutchPedal > 0.85 || this.shiftCooldown > 0) {
         const freeTarget =
           this.spec.idleRpm + effectiveThrottle * (this.spec.redlineRpm - this.spec.idleRpm + 180);
-        this.rpm = THREE.MathUtils.lerp(this.rpm, freeTarget, 1 - Math.exp(-9.0 * dt));
+        this.rpm = THREE.MathUtils.lerp(this.rpm, freeTarget, 1 - Math.exp(-10.0 * dt));
       } else {
         const targetCoupled = Math.max(
           this.spec.idleRpm * (0.65 + 0.35 * effectiveThrottle),
-          coupledRpm + effectiveThrottle * 650 * clutchPedal
+          coupledRpm + effectiveThrottle * 750 * clutchPedal
         );
         this.rpm = THREE.MathUtils.lerp(
           this.rpm,
-          Math.min(this.spec.redlineRpm + 120, targetCoupled),
-          1 - Math.exp(-10.5 * dt)
+          Math.min(this.spec.redlineRpm * 1.05, targetCoupled),
+          1 - Math.exp(-12.0 * dt)
         );
       }
 
-      // Hardcore stall check in manual mode when clutch dropped under load at very low RPM
-      if (
-        !isAuto &&
-        !input.autoClutchAssist &&
-        this.gear !== 0 &&
-        clutchPedal < 0.25 &&
-        coupledRpm < 480 &&
-        absSpeed < 1.8 &&
-        effectiveThrottle < 0.22
-      ) {
-        this.stallTimer += dt;
-        if (this.stallTimer > 0.45) {
-          this.engineRunning = false;
-          this.stalled = true;
-          this.rpm = 0;
-          this.stallTimer = 0;
-          this.cb.onStall();
-        }
-      } else {
-        this.stallTimer = Math.max(0, this.stallTimer - dt * 2);
-      }
-
-      // Engine fuel consumption + leak if fuelTank damaged
-      const loadFactor = 0.18 + effectiveThrottle * 0.85 + this.turboBoost * 0.45 + (this.lowRange ? 0.25 : 0);
-      const burnRate = (0.0014 + rpmNorm * 0.0052) * loadFactor;
-      const leakRate = this.owned.damage.fuelTank < 65 ? ((65 - this.owned.damage.fuelTank) / 65) * 0.025 : 0;
-      this.owned.fuel = Math.max(0, this.owned.fuel - (burnRate + leakRate) * dt);
-      if (this.owned.fuel <= 0.01) {
-        this.engineRunning = false;
-        this.stalled = true;
-        this.rpm = 0;
-        this.cb.onStall();
-      }
-
-      // Engine temperature (snorkel protects intake from deep snow dust & heat load)
-      const dmgHeat = (100 - this.owned.damage.engine) * 0.3;
-      const snowHeat = this.boggedFactor * (this.owned.upgrades.snorkel ? 6 : 14);
-      const targetTemp = 78 + effectiveThrottle * 16 + snowHeat + dmgHeat;
-      this.engineTempC = THREE.MathUtils.lerp(this.engineTempC, targetTemp, 1 - Math.exp(-0.25 * dt));
     } else {
       this.rpm = THREE.MathUtils.lerp(this.rpm, 0, 1 - Math.exp(-5 * dt));
       this.turboBoost = 0;
-      this.engineTempC = THREE.MathUtils.lerp(this.engineTempC, -8, 1 - Math.exp(-0.04 * dt));
     }
 
-    // Transmission slip damage chance
-    const transHealth = this.owned.damage.transmission < 40 ? 0.65 : 1.0;
-
-    // Drive torque at wheels
-    const boostMult = hasTurbo ? 1 + this.turboBoost * 0.38 : 1.0;
+    // Drive torque at wheels (punchy acceleration across all 5 gears!)
+    const boostMult = hasTurbo ? 1 + this.turboBoost * 0.44 : 1.0;
     const engineTorque = this.engineRunning
-      ? this.spec.peakTorqueNm * baseCurve * boostMult * engHealth * revLimiter * effectiveThrottle * transHealth
+      ? this.spec.peakTorqueNm * baseCurve * boostMult * revLimiter * effectiveThrottle
       : 0;
     const clutchEngage = 1 - Math.min(1, clutchPedal);
     const totalWheelTorque =
       this.gear !== 0 && this.shiftCooldown <= 0
-        ? engineTorque * totalRatio * clutchEngage * 0.88
+        ? engineTorque * totalRatio * clutchEngage * 1.18
         : 0;
 
     // Reset force & torque accumulators
@@ -773,7 +708,6 @@ export class VehiclePhysics {
 
     const liftBonus = this.owned.upgrades.lift ? 0.06 : 0;
     const restLen = this.spec.suspensionRest + liftBonus;
-    const suspHealth = 0.65 + 0.35 * (this.owned.damage.suspension / 100);
     const chainMult = this.chainsEquipped ? 1.32 : 1.0;
     const liftGripBonus = this.owned.upgrades.lift ? 1.08 : 1.0;
     const studsBonus = this.owned.upgrades.studs ? 1.42 : 1.0;
@@ -848,7 +782,7 @@ export class VehiclePhysics {
             ? this.spec.compressionDamping * 1.1
             : this.spec.reboundDamping * 1.38;
         const springF =
-          (comp * this.spec.suspensionTravel * this.spec.springStiffness * suspHealth +
+          (comp * this.spec.suspensionTravel * this.spec.springStiffness +
             compVel * this.spec.suspensionTravel * damp +
             bumpStop);
         const normalLoad = Math.max(0, Math.min(totalMass * 11.5, springF));
@@ -927,12 +861,13 @@ export class VehiclePhysics {
         } else if (brakeForceMax > 0 && Math.abs(driveForce) < brakeForceMax) {
           fLong = 0;
         }
-        // Realistic snow/gravel rolling resistance (aired-down tires add mild firm-road drag)
+        // Realistic rolling resistance (capped constant force — NO high-speed parachute!)
         const tireResist =
           this.lowTirePressure && (surfInfo.surface === 'gravel' || surfInfo.surface === 'packed_snow')
-            ? 1.16
+            ? 1.1
             : 1.0;
-        fLong -= vLong * normalLoad * sPhys.rollingResist * 0.46 * tireResist;
+        const rrSpeedRamp = Math.sign(vLong) * Math.min(Math.abs(vLong), 2.5) * 0.4;
+        fLong -= rrSpeedRamp * normalLoad * sPhys.rollingResist * tireResist;
 
         // Lateral Pacejka/Brush-style cornering force (joyful W+A / W+D turn-in drifting!)
         const slipAngle = Math.atan2(vLat, Math.abs(vLong) + 0.8);
@@ -1120,10 +1055,10 @@ export class VehiclePhysics {
       _torqueSum.addScaledVector(_right, pitchDive * totalMass * 0.65);
     }
 
-    const aeroDrag = this.spec.aeroDragCoeff + (this.chainsEquipped ? 0.05 : 0) + (this.trailerAttached ? 0.14 : 0);
-    _forceSum.x -= this.vel.x * (aeroDrag * absSpeed + deepDrag * 46 * seasonDragMult);
+    const aeroDrag = this.spec.aeroDragCoeff + (this.chainsEquipped ? 0.02 : 0) + (this.trailerAttached ? 0.06 : 0);
+    _forceSum.x -= this.vel.x * (aeroDrag * absSpeed + deepDrag * 18 * seasonDragMult);
     _forceSum.y -= this.vel.y * 14;
-    _forceSum.z -= this.vel.z * (aeroDrag * absSpeed + deepDrag * 46 * seasonDragMult);
+    _forceSum.z -= this.vel.z * (aeroDrag * absSpeed + deepDrag * 18 * seasonDragMult);
 
     // Subtle downhill slope-hugging downforce when fast & grounded so steep descents feel planted!
     if (groundedCount >= 2 && absSpeed > 3) {
@@ -1134,7 +1069,7 @@ export class VehiclePhysics {
       _forceSum.y -= totalMass * 6.5;
     }
 
-    // 8. Winch cable pulling force (anchor set externally via aim ray or fallback!)
+    // 8. Winch cable pulling force (no fuel cost!)
     if (input.winchPull) {
       if (!this.winchActive && this.winchAnchor === null) {
         const anchor = this.findBestWinchAnchor();
@@ -1147,7 +1082,7 @@ export class VehiclePhysics {
           );
         }
       }
-      if (this.winchAnchor && this.owned.fuel > 0.05) {
+      if (this.winchAnchor) {
         this.winchActive = true;
         _v.copy(this.winchAnchor).sub(this.pos);
         const dist = _v.length();
@@ -1156,7 +1091,6 @@ export class VehiclePhysics {
           _v.divideScalar(dist);
           const pullN = totalMass * 8.6;
           _forceSum.addScaledVector(_v, pullN);
-          this.owned.fuel = Math.max(0, this.owned.fuel - 0.008 * dt);
         } else if (dist <= 3.6) {
           this.winchActive = false;
         }
@@ -1355,43 +1289,6 @@ export class VehiclePhysics {
     isFront: boolean
   ): void {
     this.lastImpactCooldown = 0.26;
-    const bumperFactor = this.owned.upgrades.bumper ? 0.55 : 1.0;
-    const dmgScale = strength01 * 24 * bumperFactor;
-
-    const d: DamageState = this.owned.damage;
-    d.body = Math.max(0, d.body - dmgScale * 1.1);
-    if (isFront) {
-      d.engine = Math.max(0, d.engine - dmgScale * 0.85);
-    } else {
-      d.fuelTank = Math.max(0, d.fuelTank - dmgScale * 0.55);
-    }
-    d.suspension = Math.max(0, d.suspension - dmgScale * 0.55);
-    if (strength01 > 0.45) {
-      d.transmission = Math.max(0, d.transmission - dmgScale * 0.45);
-    }
-
-    // Store dent record for mesh vertex deformation
-    if (this.owned.dents.length < 36) {
-      this.owned.dents.push({
-        lx: localPoint.x,
-        ly: localPoint.y,
-        lz: localPoint.z,
-        strength: strength01 * bumperFactor,
-      });
-    }
-
-    // Stress roof cargo latches on hard impacts!
-    if (strength01 > 0.32) {
-      for (let i = 0; i < this.rackCargo.length; i++) {
-        const item = this.rackCargo[i];
-        if (!item.attached) continue;
-        item.latchHealth -= strength01 * 0.65 * item.fragility;
-        if (item.latchHealth <= 0) {
-          this.dropCargoItem(item);
-        }
-      }
-    }
-
     this.cb.onImpact(strength01, localPoint.clone(), isFront);
   }
 }

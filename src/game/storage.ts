@@ -55,14 +55,7 @@ export function loadSaveState(
       return {
         color: typeof src.color === 'string' ? src.color : def.color,
         upgrades: { ...def.upgrades, ...(src.upgrades ?? {}) },
-        damage: { ...def.damage, ...(src.damage ?? {}) },
-        fuel: typeof src.fuel === 'number' && Number.isFinite(src.fuel) ? src.fuel : def.fuel,
-        jerrycans:
-          typeof src.jerrycans === 'number' && Number.isFinite(src.jerrycans)
-            ? Math.max(0, Math.min(4, Math.round(src.jerrycans)))
-            : def.jerrycans,
         snowCoat: typeof src.snowCoat === 'number' ? Math.max(0, Math.min(1, src.snowCoat)) : def.snowCoat,
-        dents: Array.isArray(src.dents) ? src.dents.slice(0, 40) : [],
       };
     };
 
@@ -82,8 +75,6 @@ export function loadSaveState(
         : 'niva';
 
     return {
-      money: 0,
-      completedDeliveries: 0,
       activeVehicle: validVehicle,
       vehicles: {
         niva: mergeVehicle('niva'),

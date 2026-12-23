@@ -51,14 +51,13 @@ export class SnowEffectsSystem {
   private snowVelocities: Float32Array | null = null;
   private readonly snowBox = 58;
 
-  // Rooster tails + exhaust steam + engine damage smoke
+  // Rooster tails + exhaust steam
   private sprayPoints: THREE.Points | null = null;
   private sprayGeo: THREE.BufferGeometry | null = null;
   private sprayMat: THREE.PointsMaterial | null = null;
   private sprayPool: SprayParticle[] = [];
   private sprayMax = 0;
   private exhaustTimer = 0;
-  private smokeTimer = 0;
 
   private readonly _mat4 = new THREE.Matrix4();
   private readonly _pos = new THREE.Vector3();
@@ -224,9 +223,7 @@ export class SnowEffectsSystem {
     season?: 'winter' | 'thaw' | 'autumn';
     world: TaigaWorldData;
     exhaustWorld: THREE.Vector3;
-    engineSmokeWorld: THREE.Vector3;
     engineRunning: boolean;
-    engineDamage: number;
     throttle: number;
     isSoftwareGl: boolean;
   }): void {
@@ -365,24 +362,6 @@ export class SnowEffectsSystem {
           (Math.random() - 0.5) * 0.5,
           0.65 + Math.random() * 0.45,
           'exhaust'
-        );
-      }
-    }
-
-    // Engine damage smoke from hood
-    if (params.engineDamage < 55) {
-      this.smokeTimer += dt * (2 + (55 - params.engineDamage) * 0.18);
-      if (this.smokeTimer >= 1) {
-        this.smokeTimer = 0;
-        this.spawnSpray(
-          params.engineSmokeWorld.x,
-          params.engineSmokeWorld.y,
-          params.engineSmokeWorld.z,
-          (Math.random() - 0.5) * 0.4,
-          1.4 + Math.random() * 0.8,
-          (Math.random() - 0.5) * 0.4,
-          0.95 + Math.random() * 0.6,
-          'smoke'
         );
       }
     }

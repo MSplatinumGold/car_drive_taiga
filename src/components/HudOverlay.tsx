@@ -4,15 +4,11 @@ import {
   CloudSnow,
   Compass,
   Eye,
-  Flame,
-  Fuel,
-  Gauge,
   Leaf,
   Lightbulb,
   Link2,
   Map as MapIcon,
   Menu,
-  Play,
   Radio,
   Sun,
   Volume2,
@@ -396,16 +392,8 @@ export function HudOverlay({
   const useMobileHud = hud.mobileHud === 'on' || (hud.mobileHud === 'auto' && autoIsMobile);
 
   const gearLabel = hud.gear === -1 ? 'R' : hud.gear === 0 ? 'N' : String(hud.gear);
-  const fuelPct = Math.round((hud.fuelL / Math.max(1, hud.fuelCapacityL)) * 100);
   const rpmPct = Math.min(100, (hud.rpm / Math.max(1, hud.redlineRpm)) * 100);
   const surfInfo = SURFACE_PHYSICS[hud.surface];
-  const minDmg = Math.min(
-    hud.damage.body,
-    hud.damage.engine,
-    hud.damage.suspension,
-    hud.damage.transmission,
-    hud.damage.fuelTank
-  );
   const inCabin = hud.cameraMode === 'cockpit' || hud.cameraMode === 'hood';
 
   // Full-screen interactive Taiga Map Modal (with click-to-teleport!)
@@ -486,7 +474,7 @@ export function HudOverlay({
     return (
       <>
         <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
-        <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />
+        {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
 
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 select-none">
           {/* Minimal top bar */}
@@ -548,17 +536,8 @@ export function HudOverlay({
             </div>
           </div>
 
-          {/* Center minimal toast / stalled button */}
+          {/* Center minimal toast */}
           <div className="flex flex-col items-center gap-1.5 self-center">
-            {hud.stalled && (
-              <button
-                onClick={() => onAction('engine')}
-                className="pointer-events-auto flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                Завести двигатель
-              </button>
-            )}
             {hud.toast && (
               <div className="rounded-lg border border-slate-400/30 bg-[#0b1220]/90 px-3 py-1 text-xs font-medium text-white">
                 {hud.toast.text}
@@ -637,7 +616,7 @@ export function HudOverlay({
     return (
       <>
         <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
-        <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />
+        {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3">
           <div className="flex items-start justify-between">
             <div className="pointer-events-auto flex items-center gap-1.5">
@@ -684,7 +663,7 @@ export function HudOverlay({
   return (
     <>
       <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
-      <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />
+      {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
 
       <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-4">
         {/* Top Bar */}
@@ -804,25 +783,9 @@ export function HudOverlay({
             </button>
           )}
 
-          {hud.stalled && (
-            <button
-              onClick={() => onAction('engine')}
-              className="pointer-events-auto flex cursor-pointer items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white"
-            >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              Заглох! Нажмите I для запуска
-            </button>
-          )}
-
           {hud.activeEventLabel && (
             <div className="rounded-md border border-sky-400/40 bg-[#0b1220]/88 px-3 py-1 text-[11px] font-semibold text-sky-200">
               {hud.activeEventLabel}
-            </div>
-          )}
-
-          {hud.winchAnchorAvailable && !hud.winchActive && hud.speedKmh < 14 && (
-            <div className="rounded-md border border-amber-400/35 bg-[#0b1220]/84 px-2.5 py-1 text-[11px] font-medium text-amber-300">
-              Удерживайте F — лебёдка (наведите мышкой на дерево)
             </div>
           )}
 
@@ -851,138 +814,53 @@ export function HudOverlay({
 
         {/* Bottom row */}
         <div className="flex items-end justify-between gap-3">
-          {/* Bottom-left quick vehicle switches */}
+          {/* Bottom-left minimal chill switches (off-road toggles moved to Settings) */}
           {hud.hudMode === 'full' ? (
-            <div className="pointer-events-auto hidden flex-col gap-1.5 sm:flex">
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  onClick={() => onAction('low')}
-                  className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] font-bold ${
-                    hud.lowRange
-                      ? 'border-amber-400 bg-amber-500 text-slate-950'
-                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
-                  }`}
-                  title="Понижайка (H)"
-                >
-                  LOW
-                </button>
-                <button
-                  onClick={() => onAction('lock')}
-                  className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] font-bold ${
-                    hud.diffLock
-                      ? 'border-rose-400 bg-rose-600 text-white'
-                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
-                  }`}
-                  title="Блокировка дифференциала (X)"
-                >
-                  LOCK
-                </button>
-                <button
-                  onClick={() => onAction('chains')}
-                  className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] font-bold ${
-                    hud.chainsEquipped
-                      ? 'border-sky-400 bg-sky-500 text-slate-950'
-                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
-                  }`}
-                  title="Цепи на колёса (V)"
-                >
-                  ЦЕПИ
-                </button>
-                <button
-                  onClick={() => onAction('tires')}
-                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold tabular-nums ${
-                    hud.lowTirePressure
-                      ? 'border-amber-400 bg-amber-500/25 text-amber-200'
-                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
-                  }`}
-                  title="Давление в шинах (O)"
-                >
-                  <Gauge className="h-3 w-3" />
-                  {hud.lowTirePressure ? '1.1' : '2.2'}
-                </button>
-                <button
-                  onClick={() => onAction('heater')}
-                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${
-                    hud.heaterOn
-                      ? 'border-orange-400 bg-orange-500/25 text-orange-200'
-                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
-                  }`}
-                  title="Печка / обогрев стекла (U)"
-                >
-                  <Flame className="h-3 w-3" />
-                  ПЕЧКА
-                </button>
-                <button
-                  onClick={() => onAction('radio')}
-                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${
-                    hud.radioMode !== 'off'
-                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
-                  }`}
-                  title="Автомагнитола (T)"
-                >
-                  <Radio className="h-3 w-3" />
-                  {RADIO_LABELS[hud.radioMode]}
-                </button>
-                <button
-                  onClick={() => onAction('lights')}
-                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${
-                    hud.lightMode > 0
-                      ? 'border-amber-300 bg-amber-500/25 text-amber-200'
-                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300'
-                  }`}
-                  title="Фары / люстра (L)"
-                >
-                  <Lightbulb className="h-3 w-3" />
-                  {hud.lightMode === 2 ? 'ДАЛ' : hud.lightMode === 1 ? 'БЛЖ' : 'ВЫКЛ'}
-                </button>
-                <button
-                  onClick={onToggleTrailer}
-                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${
-                    hud.trailerAttached
-                      ? 'border-amber-400 bg-amber-500 text-slate-950'
-                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
-                  }`}
-                  title="Прицепить / отцепить прицеп (Y)"
-                >
-                  <Link2 className="h-3 w-3" />
-                  Прицеп (Y)
-                </button>
-                <button
-                  onClick={() => setMapOpen(true)}
-                  className="flex cursor-pointer items-center gap-1 rounded-md border border-slate-400/20 bg-[#0b1220]/80 px-2 py-1 text-[11px] font-bold text-slate-200 hover:border-amber-400/60"
-                  title="Карта и телепорт (G)"
-                >
-                  <MapIcon className="h-3 w-3" />
-                  G
-                </button>
-                {hud.jerrycans > 0 && (
-                  <button
-                    onClick={() => onAction('can')}
-                    className="flex cursor-pointer items-center gap-1 rounded-md border border-emerald-400/35 bg-[#0b1220]/80 px-2 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-900/40"
-                    title="Залить канистру (K)"
-                  >
-                    <Fuel className="h-3 w-3" />×{hud.jerrycans}
-                  </button>
-                )}
-              </div>
-
-              {minDmg < 96 && (
-                <div className="flex w-fit items-center gap-2 rounded-lg border border-slate-400/20 bg-[#0b1220]/80 px-2.5 py-1.5 text-[10px] tabular-nums">
-                  <span className={hud.damage.engine < 50 ? 'text-rose-400' : 'text-slate-300'}>
-                    ДВГ {Math.round(hud.damage.engine)}%
-                  </span>
-                  <span className={hud.damage.suspension < 50 ? 'text-rose-400' : 'text-slate-300'}>
-                    ПДВ {Math.round(hud.damage.suspension)}%
-                  </span>
-                  <span className={hud.damage.transmission < 50 ? 'text-rose-400' : 'text-slate-300'}>
-                    КПП {Math.round(hud.damage.transmission)}%
-                  </span>
-                  <span className={hud.damage.fuelTank < 50 ? 'text-rose-400' : 'text-slate-300'}>
-                    БАК {Math.round(hud.damage.fuelTank)}%
-                  </span>
-                </div>
-              )}
+            <div className="pointer-events-auto hidden flex-wrap items-center gap-1.5 sm:flex">
+              <button
+                onClick={() => onAction('lights')}
+                className={`flex cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-bold ${
+                  hud.lightMode > 0
+                    ? 'border-amber-300 bg-amber-500/25 text-amber-200'
+                    : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300'
+                }`}
+                title="Фары / люстра (L)"
+              >
+                <Lightbulb className="h-3.5 w-3.5" />
+                {hud.lightMode === 2 ? 'ДАЛ' : hud.lightMode === 1 ? 'БЛЖ' : 'ВЫКЛ'}
+              </button>
+              <button
+                onClick={() => onAction('radio')}
+                className={`flex cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-bold ${
+                  hud.radioMode !== 'off'
+                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                    : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                }`}
+                title="Автомагнитола (T)"
+              >
+                <Radio className="h-3.5 w-3.5" />
+                {RADIO_LABELS[hud.radioMode]}
+              </button>
+              <button
+                onClick={onToggleTrailer}
+                className={`flex cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-bold ${
+                  hud.trailerAttached
+                    ? 'border-amber-400 bg-amber-500 text-slate-950'
+                    : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                }`}
+                title="Прицепить / отцепить прицеп (Y)"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                Прицеп (Y)
+              </button>
+              <button
+                onClick={() => setMapOpen(true)}
+                className="flex cursor-pointer items-center gap-1 rounded-md border border-slate-400/20 bg-[#0b1220]/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:border-amber-400/60"
+                title="Карта и телепорт (G)"
+              >
+                <MapIcon className="h-3.5 w-3.5" />
+                G
+              </button>
             </div>
           ) : (
             <div />
@@ -1057,17 +935,11 @@ export function HudOverlay({
                 />
               </div>
 
-              <div className="mt-1.5 flex items-center justify-between text-[11px] tabular-nums text-slate-300">
-                <span className={fuelPct < 20 ? 'font-bold text-amber-400' : ''}>
-                  Бак {hud.fuelL.toFixed(0)} л
-                </span>
-                {hud.turboBoost > 0.08 && (
-                  <span className="text-sky-400">+{hud.turboBoost.toFixed(1)} бар</span>
-                )}
-                <span className={hud.engineTempC > 105 ? 'text-rose-400' : ''}>
-                  {hud.engineTempC}°C
-                </span>
-              </div>
+              {hud.turboBoost > 0.08 && (
+                <div className="mt-1.5 flex items-center justify-end text-[11px] tabular-nums text-sky-400">
+                  +{hud.turboBoost.toFixed(1)} бар
+                </div>
+              )}
             </div>
           </div>
         </div>

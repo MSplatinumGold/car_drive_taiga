@@ -81,15 +81,13 @@ export default function App() {
               onToggleTrailer={() => engine.toggleTrailer()}
               onPaint={(hex) => engine.paintVehicle(hex)}
               onBuyUpgrade={(id) => engine.buyUpgrade(id)}
-              onRefuel={() => engine.refuelFull()}
-              onBuyJerrycan={() => engine.buyJerrycan()}
-              onRepair={(part) => engine.repairPart(part)}
             />
           )}
 
           {hud.phase === 'paused' && (
             <SettingsModal
               save={save}
+              hud={hud}
               fps={hud.fps}
               isSoftwareGl={hud.isSoftwareGl}
               gpuName={hud.gpuName}
@@ -104,6 +102,7 @@ export default function App() {
               onChangeDynamicTime={(v) => engine.setDynamicTime(v)}
               onChangeDynamicWeather={(v) => engine.setDynamicWeather(v)}
               onChangeMobileHud={(m) => engine.setMobileHud(m)}
+              onAction={(a) => engine.triggerAction(a)}
               onTow={() => engine.towToSawmill()}
             />
           )}

@@ -45,9 +45,9 @@ export function TitleScreen({
       {/* Top row */}
       <div className="relative z-10 flex items-start justify-between">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tracking-wide text-slate-300">
-          <span>Свободная езда без миссий</span>
+          <span>Свободные покатушки без поломок</span>
           <span aria-hidden="true">·</span>
-          <span>Нива, Жигули, УАЗ-469 и Буханка</span>
+          <span>6 советских машин + прицеп</span>
           <span aria-hidden="true">·</span>
           <span className="text-emerald-400">Всё бесплатно</span>
         </div>
@@ -102,7 +102,7 @@ export function TitleScreen({
           </svg>
 
           <p className="mt-1 max-w-md text-sm leading-relaxed text-slate-300">
-            Большой живой мир зимней тайги: 4 советских машины, мост и перевал, обмерзание стекла с печкой, ретро-магнитола, живое зеркало в салоне, дым из труб и случайные события на дорогах.
+            Большой живой мир тайги для чилловых покатушек: 6 советских машин и прицеп, дрифт по льду и снегу, смена сезонов и погоды, северное сияние, ретро-магнитола и живое зеркало в салоне.
           </p>
         </div>
 
@@ -167,15 +167,13 @@ export function TitleScreen({
       <div className="relative z-10 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
         <span>WASD — руль и газ</span>
         <span aria-hidden="true">·</span>
+        <span>Space — ручник</span>
+        <span aria-hidden="true">·</span>
         <span>G — карта</span>
         <span aria-hidden="true">·</span>
         <span>T — радио</span>
         <span aria-hidden="true">·</span>
-        <span>U — печка</span>
-        <span aria-hidden="true">·</span>
-        <span>O — шины</span>
-        <span aria-hidden="true">·</span>
-        <span>F — лебёдка</span>
+        <span>Y — прицеп</span>
         <span aria-hidden="true">·</span>
         <span>C — салон</span>
         <span aria-hidden="true">·</span>

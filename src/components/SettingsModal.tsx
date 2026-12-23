@@ -1,6 +1,11 @@
-import { useState } from 'react';
-import { Sliders, Volume2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Bug, Maximize2, Minimize2, Sliders, Volume2, X } from 'lucide-react';
 import { PRESET_LABELS, SEASON_LABELS } from '../game/constants';
+import {
+  isFullscreenActive,
+  isIosSafariLike,
+  toggleFullscreen,
+} from '../game/fullscreen';
 import type {
   AudioSettings,
   GraphicsPresetId,
@@ -34,6 +39,7 @@ interface SettingsModalProps {
   onChangeMobileHud: (m: MobileHudMode) => void;
   onAction: (action: 'low' | 'lock' | 'chains' | 'tires' | 'heater' | 'wipers') => void;
   onTow: () => void;
+  onOpenDebug: () => void;
 }
 
 type Tab = 'graphics' | 'physics' | 'weather';
@@ -57,9 +63,37 @@ export function SettingsModal({
   onChangeMobileHud,
   onAction,
   onTow,
+  onOpenDebug,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<Tab>('graphics');
+  const [fsActive, setFsActive] = useState(false);
+  const [fsHint, setFsHint] = useState<string | null>(null);
   const g = save.graphics;
+
+  useEffect(() => {
+    const sync = () => setFsActive(isFullscreenActive());
+    sync();
+    document.addEventListener('fullscreenchange', sync);
+    document.addEventListener('webkitfullscreenchange', sync);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      document.removeEventListener('webkitfullscreenchange', sync);
+    };
+  }, []);
+
+  const handleFullscreen = async () => {
+    setFsHint(null);
+    const result = await toggleFullscreen();
+    if (result === 'unsupported') {
+      setFsHint(
+        isIosSafariLike()
+          ? 'В iOS Safari: «Поделиться → На экран Домой».'
+          : 'Браузер не поддерживает полный экран.'
+      );
+    } else if (result === 'failed') {
+      setFsHint('Не удалось переключить полный экран.');
+    }
+  };
 
   const updateG = <K extends keyof GraphicsSettings>(key: K, val: GraphicsSettings[K]) => {
     onChangeGraphics({ ...g, preset: 'custom', [key]: val });
@@ -763,7 +797,24 @@ export function SettingsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end border-t border-slate-400/15 bg-[#0a101d] px-6 py-3">
+        <div className="flex flex-col gap-2 border-t border-slate-400/15 bg-[#0a101d] px-6 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleFullscreen}
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#131d31] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-amber-400/60 hover:text-white"
+            >
+              {fsActive ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              {fsActive ? 'Обычный экран' : 'На весь экран'}
+            </button>
+            <button
+              onClick={onOpenDebug}
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#131d31] px-3 py-2 text-xs font-semibold text-amber-300 hover:border-amber-400/60"
+            >
+              <Bug className="h-3.5 w-3.5" />
+              Диагностика (F3)
+            </button>
+            {fsHint && <span className="text-[11px] text-amber-200">{fsHint}</span>}
+          </div>
           <button
             onClick={onClose}
             className="cursor-pointer rounded-lg bg-amber-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"

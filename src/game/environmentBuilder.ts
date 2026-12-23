@@ -16,6 +16,7 @@ import {
   POND_LEVEL,
   POND_RX,
   POND_RZ,
+  TEST_ASPHALT_STRIP,
   TaigaWorldData,
   WORLD_HALF,
   WORLD_SIZE,
@@ -138,7 +139,9 @@ function buildTerrainMesh(
     pos.setY(i, y);
 
     const s = world.sampleSurface(x, z);
-    if (s.surface === 'gravel') {
+    if (s.surface === 'asphalt') {
+      cTmp.set('#373d47');
+    } else if (s.surface === 'gravel') {
       cTmp.copy(cGravel);
     } else if (s.surface === 'ice') {
       cTmp.copy(cIceEdge);
@@ -1116,6 +1119,78 @@ export function buildEnvironment(
   }
   group.add(bridgeGrp);
 
+  // 8b2. Тестовый асфальтовый участок (300 м, прямой выезд от лесопилки с разметкой и столбиками каждые 50 м)
+  {
+    const asphaltLen = TEST_ASPHALT_STRIP.endZ - TEST_ASPHALT_STRIP.startZ;
+    const asphaltCenterZ = (TEST_ASPHALT_STRIP.startZ + TEST_ASPHALT_STRIP.endZ) * 0.5;
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#2d333b';
+      ctx.fillRect(0, 0, 256, 512);
+      // Мелкая процедурная зернистость асфальта
+      for (let i = 0; i < 4200; i++) {
+        const px = (i * 73) % 256;
+        const py = (i * 197 + ((i * 13) % 251)) % 512;
+        const shade = 36 + ((i * 29) % 24);
+        ctx.fillStyle = `rgb(${shade},${shade + 3},${shade + 7})`;
+        ctx.fillRect(px, py, 2, 2);
+      }
+      // Боковые сплошные линии
+      ctx.fillStyle = '#d4dbe4';
+      ctx.fillRect(10, 0, 6, 512);
+      ctx.fillRect(240, 0, 6, 512);
+      // Прерывистая осевая разметка
+      ctx.fillStyle = '#e5e7eb';
+      for (let y = 24; y < 512; y += 128) {
+        ctx.fillRect(125, y, 6, 68);
+      }
+    }
+    const asphaltTex = new THREE.CanvasTexture(canvas);
+    asphaltTex.wrapS = THREE.ClampToEdgeWrapping;
+    asphaltTex.wrapT = THREE.RepeatWrapping;
+    asphaltTex.repeat.set(1, asphaltLen / 18);
+    asphaltTex.colorSpace = THREE.SRGBColorSpace;
+    asphaltTex.anisotropy = Math.min(8, gfx.anisotropy ?? 4);
+
+    const asphaltGeo = new THREE.PlaneGeometry(TEST_ASPHALT_STRIP.width, asphaltLen, 1, 1);
+    asphaltGeo.rotateX(-Math.PI / 2);
+    const asphaltMat = makeEnvMat(gfx.materialTier, {
+      color: 0xffffff,
+      map: asphaltTex,
+      roughness: 0.88,
+      envMapIntensity: 0.08,
+    });
+    asphaltMat.polygonOffset = true;
+    asphaltMat.polygonOffsetFactor = -2;
+    asphaltMat.polygonOffsetUnits = -2;
+    const asphaltMesh = new THREE.Mesh(asphaltGeo, asphaltMat);
+    asphaltMesh.position.set(TEST_ASPHALT_STRIP.x, TEST_ASPHALT_STRIP.deckY + 0.045, asphaltCenterZ);
+    asphaltMesh.receiveShadow = castShadows;
+    group.add(asphaltMesh);
+    disposables.push(asphaltTex, asphaltGeo, asphaltMat);
+
+    // Столбики-отметки каждые 50 м по обочинам (визуальный ориентир для замера разгона и торможения)
+    const postGeo = new THREE.BoxGeometry(0.16, 1.05, 0.16);
+    const postMat = makeEnvMat(gfx.materialTier, { color: 0xe2e8f0, roughness: 0.85 });
+    const bandGeo = new THREE.BoxGeometry(0.18, 0.16, 0.18);
+    const bandMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    for (let z = TEST_ASPHALT_STRIP.startZ; z <= TEST_ASPHALT_STRIP.endZ; z += 50) {
+      for (const side of [-1, 1]) {
+        const px = TEST_ASPHALT_STRIP.x + side * (TEST_ASPHALT_STRIP.width * 0.5 + 0.95);
+        const post = new THREE.Mesh(postGeo, postMat);
+        post.position.set(px, TEST_ASPHALT_STRIP.deckY + 0.52, z);
+        group.add(post);
+        const band = new THREE.Mesh(bandGeo, bandMat);
+        band.position.set(px, TEST_ASPHALT_STRIP.deckY + 0.86, z);
+        group.add(band);
+      }
+    }
+    disposables.push(postGeo, postMat, bandGeo, bandMat);
+  }
+
   // 8c. Animal pawprint & hoofprint trails across snow
   if (world.animalTracks.length > 0 && gfx.preset !== 'ultra-low') {
     const pawGeo = new THREE.CircleGeometry(0.16, 6);
@@ -1598,7 +1673,8 @@ export function buildEnvironment(
         const y = posAttr.getY(i);
         const z = posAttr.getZ(i);
         const s = world.sampleSurface(x, z);
-        if (s.surface === 'gravel') tmp.copy(cGravel);
+        if (s.surface === 'asphalt') tmp.set('#373d47');
+        else if (s.surface === 'gravel') tmp.copy(cGravel);
         else if (s.surface === 'ice') tmp.copy(cIceEdge);
         else if (s.surface === 'packed_snow') {
           const rb = Math.min(1, s.roadDist / 3.4);

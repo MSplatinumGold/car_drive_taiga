@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   CloudSnow,
@@ -365,6 +365,97 @@ export function HudOverlay({
   const [mapOpen, setMapOpen] = useState(false);
   const [autoIsMobile, setAutoIsMobile] = useState(false);
 
+  // Наборы активных pointerId для каждой сенсорной кнопки (решает залипания и конфликты мультитача)
+  const holdPointersRef = useRef({
+    left: new Set<number>(),
+    right: new Set<number>(),
+    throttle: new Set<number>(),
+    brake: new Set<number>(),
+    handbrake: new Set<number>(),
+    winch: new Set<number>(),
+  });
+  const onTouchChangeRef = useRef(onTouchChange);
+  onTouchChangeRef.current = onTouchChange;
+
+  const syncTouchControl = (key: keyof typeof holdPointersRef.current) => {
+    const sets = holdPointersRef.current;
+    if (key === 'left' || key === 'right') {
+      const steer = (sets.right.size > 0 ? 1 : 0) - (sets.left.size > 0 ? 1 : 0);
+      onTouchChangeRef.current({ steer });
+    } else if (key === 'throttle') {
+      onTouchChangeRef.current({ throttle: sets.throttle.size > 0 ? 1 : 0 });
+    } else if (key === 'brake') {
+      onTouchChangeRef.current({ brake: sets.brake.size > 0 ? 1 : 0 });
+    } else if (key === 'handbrake') {
+      onTouchChangeRef.current({ handbrake: sets.handbrake.size > 0 });
+    } else if (key === 'winch') {
+      onTouchChangeRef.current({ winch: sets.winch.size > 0 });
+    }
+  };
+
+  const resetAllTouchControls = () => {
+    const sets = holdPointersRef.current;
+    sets.left.clear();
+    sets.right.clear();
+    sets.throttle.clear();
+    sets.brake.clear();
+    sets.handbrake.clear();
+    sets.winch.clear();
+    onTouchChangeRef.current({
+      steer: 0,
+      throttle: 0,
+      brake: 0,
+      handbrake: false,
+      winch: false,
+    });
+  };
+
+  const bindHold = (key: keyof typeof holdPointersRef.current) => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Некоторые старые WebView не поддерживают capture
+      }
+      holdPointersRef.current[key].add(e.pointerId);
+      syncTouchControl(key);
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      holdPointersRef.current[key].delete(e.pointerId);
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      syncTouchControl(key);
+    },
+    onPointerCancel: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      holdPointersRef.current[key].delete(e.pointerId);
+      syncTouchControl(key);
+    },
+    onLostPointerCapture: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      holdPointersRef.current[key].delete(e.pointerId);
+      syncTouchControl(key);
+    },
+    onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+    },
+  });
+
+  useEffect(() => {
+    const onBlur = () => resetAllTouchControls();
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      resetAllTouchControls();
+    };
+  }, []);
+
   useEffect(() => {
     const check = () => {
       const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
@@ -522,10 +613,9 @@ export function HudOverlay({
                 {SEASON_LABELS[hud.season]}
               </button>
               <button
-                onPointerDown={() => onTouchChange({ winch: true })}
-                onPointerUp={() => onTouchChange({ winch: false })}
-                onPointerCancel={() => onTouchChange({ winch: false })}
-                className={`flex h-9 items-center rounded-lg border px-2.5 text-[11px] font-bold ${
+                type="button"
+                {...bindHold('winch')}
+                className={`flex h-9 touch-none items-center rounded-lg border px-2.5 text-[11px] font-bold select-none ${
                   hud.winchActive
                     ? 'border-amber-400 bg-amber-500 text-slate-950'
                     : 'border-slate-400/25 bg-[#0b1220]/84 text-amber-300'
@@ -548,20 +638,18 @@ export function HudOverlay({
           {/* Bottom touch controls + compact speed/gear readout */}
           <div className="flex items-end justify-between gap-2">
             {/* Left steer pads */}
-            <div className="pointer-events-auto flex items-center gap-2">
+            <div className="pointer-events-auto flex touch-none items-center gap-2">
               <button
-                onPointerDown={() => onTouchChange({ steer: -1 })}
-                onPointerUp={() => onTouchChange({ steer: 0 })}
-                onPointerCancel={() => onTouchChange({ steer: 0 })}
-                className="flex h-16 w-16 items-center justify-center rounded-xl border border-slate-400/35 bg-[#0b1220]/82 text-2xl font-bold text-white active:bg-amber-500 active:text-slate-950"
+                type="button"
+                {...bindHold('left')}
+                className="flex h-16 w-16 touch-none items-center justify-center rounded-xl border border-slate-400/35 bg-[#0b1220]/82 text-2xl font-bold text-white select-none active:bg-amber-500 active:text-slate-950"
               >
                 ◀
               </button>
               <button
-                onPointerDown={() => onTouchChange({ steer: 1 })}
-                onPointerUp={() => onTouchChange({ steer: 0 })}
-                onPointerCancel={() => onTouchChange({ steer: 0 })}
-                className="flex h-16 w-16 items-center justify-center rounded-xl border border-slate-400/35 bg-[#0b1220]/82 text-2xl font-bold text-white active:bg-amber-500 active:text-slate-950"
+                type="button"
+                {...bindHold('right')}
+                className="flex h-16 w-16 touch-none items-center justify-center rounded-xl border border-slate-400/35 bg-[#0b1220]/82 text-2xl font-bold text-white select-none active:bg-amber-500 active:text-slate-950"
               >
                 ▶
               </button>
@@ -579,28 +667,25 @@ export function HudOverlay({
             </div>
 
             {/* Right pedals */}
-            <div className="pointer-events-auto flex items-end gap-1.5">
+            <div className="pointer-events-auto flex touch-none items-end gap-1.5">
               <button
-                onPointerDown={() => onTouchChange({ brake: 1 })}
-                onPointerUp={() => onTouchChange({ brake: 0 })}
-                onPointerCancel={() => onTouchChange({ brake: 0 })}
-                className="flex h-14 w-13 items-center justify-center rounded-xl border border-rose-400/45 bg-[#0b1220]/82 text-[11px] font-bold text-rose-300 active:bg-rose-600 active:text-white"
+                type="button"
+                {...bindHold('brake')}
+                className="flex h-14 w-13 touch-none items-center justify-center rounded-xl border border-rose-400/45 bg-[#0b1220]/82 text-[11px] font-bold text-rose-300 select-none active:bg-rose-600 active:text-white"
               >
                 ТОРМ
               </button>
               <button
-                onPointerDown={() => onTouchChange({ handbrake: true })}
-                onPointerUp={() => onTouchChange({ handbrake: false })}
-                onPointerCancel={() => onTouchChange({ handbrake: false })}
-                className="flex h-12 w-12 items-center justify-center rounded-xl border border-sky-400/40 bg-[#0b1220]/82 text-[10px] font-bold text-sky-300 active:bg-sky-500 active:text-slate-950"
+                type="button"
+                {...bindHold('handbrake')}
+                className="flex h-12 w-12 touch-none items-center justify-center rounded-xl border border-sky-400/40 bg-[#0b1220]/82 text-[10px] font-bold text-sky-300 select-none active:bg-sky-500 active:text-slate-950"
               >
                 РУЧ
               </button>
               <button
-                onPointerDown={() => onTouchChange({ throttle: 1 })}
-                onPointerUp={() => onTouchChange({ throttle: 0 })}
-                onPointerCancel={() => onTouchChange({ throttle: 0 })}
-                className="flex h-18 w-16 items-center justify-center rounded-xl border border-amber-400/55 bg-[#0b1220]/82 text-sm font-bold text-amber-300 active:bg-amber-500 active:text-slate-950"
+                type="button"
+                {...bindHold('throttle')}
+                className="flex h-18 w-16 touch-none items-center justify-center rounded-xl border border-amber-400/55 bg-[#0b1220]/82 text-sm font-bold text-amber-300 select-none active:bg-amber-500 active:text-slate-950"
               >
                 ГАЗ
               </button>
@@ -867,20 +952,18 @@ export function HudOverlay({
           )}
 
           {/* Mobile touch steering pads */}
-          <div className="pointer-events-auto flex items-center gap-2 sm:hidden">
+          <div className="pointer-events-auto flex touch-none items-center gap-2 sm:hidden">
             <button
-              onPointerDown={() => onTouchChange({ steer: -1 })}
-              onPointerUp={() => onTouchChange({ steer: 0 })}
-              onPointerCancel={() => onTouchChange({ steer: 0 })}
-              className="flex h-12 w-12 items-center justify-center rounded-lg border border-slate-400/30 bg-[#0b1220]/82 text-lg font-bold text-white active:bg-amber-500 active:text-slate-950"
+              type="button"
+              {...bindHold('left')}
+              className="flex h-12 w-12 touch-none items-center justify-center rounded-lg border border-slate-400/30 bg-[#0b1220]/82 text-lg font-bold text-white select-none active:bg-amber-500 active:text-slate-950"
             >
               ◀
             </button>
             <button
-              onPointerDown={() => onTouchChange({ steer: 1 })}
-              onPointerUp={() => onTouchChange({ steer: 0 })}
-              onPointerCancel={() => onTouchChange({ steer: 0 })}
-              className="flex h-12 w-12 items-center justify-center rounded-lg border border-slate-400/30 bg-[#0b1220]/82 text-lg font-bold text-white active:bg-amber-500 active:text-slate-950"
+              type="button"
+              {...bindHold('right')}
+              className="flex h-12 w-12 touch-none items-center justify-center rounded-lg border border-slate-400/30 bg-[#0b1220]/82 text-lg font-bold text-white select-none active:bg-amber-500 active:text-slate-950"
             >
               ▶
             </button>
@@ -888,20 +971,18 @@ export function HudOverlay({
 
           {/* Bottom-right: Instrument Cluster */}
           <div className="flex items-end gap-2">
-            <div className="pointer-events-auto flex items-center gap-1.5 sm:hidden">
+            <div className="pointer-events-auto flex touch-none items-center gap-1.5 sm:hidden">
               <button
-                onPointerDown={() => onTouchChange({ brake: 1 })}
-                onPointerUp={() => onTouchChange({ brake: 0 })}
-                onPointerCancel={() => onTouchChange({ brake: 0 })}
-                className="flex h-12 w-11 items-center justify-center rounded-lg border border-rose-400/40 bg-[#0b1220]/82 text-xs font-bold text-rose-300 active:bg-rose-600 active:text-white"
+                type="button"
+                {...bindHold('brake')}
+                className="flex h-12 w-11 touch-none items-center justify-center rounded-lg border border-rose-400/40 bg-[#0b1220]/82 text-xs font-bold text-rose-300 select-none active:bg-rose-600 active:text-white"
               >
                 Т
               </button>
               <button
-                onPointerDown={() => onTouchChange({ throttle: 1 })}
-                onPointerUp={() => onTouchChange({ throttle: 0 })}
-                onPointerCancel={() => onTouchChange({ throttle: 0 })}
-                className="flex h-12 w-12 items-center justify-center rounded-lg border border-amber-400/50 bg-[#0b1220]/82 text-xs font-bold text-amber-300 active:bg-amber-500 active:text-slate-950"
+                type="button"
+                {...bindHold('throttle')}
+                className="flex h-12 w-12 touch-none items-center justify-center rounded-lg border border-amber-400/50 bg-[#0b1220]/82 text-xs font-bold text-amber-300 select-none active:bg-amber-500 active:text-slate-950"
               >
                 ГАЗ
               </button>

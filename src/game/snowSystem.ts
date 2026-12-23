@@ -65,6 +65,7 @@ export class SnowEffectsSystem {
   private readonly _scale = new THREE.Vector3();
   private readonly _up = new THREE.Vector3(0, 1, 0);
   private readonly _norm = { x: 0, y: 1, z: 0 };
+  private readonly _normVec = new THREE.Vector3(0, 1, 0);
 
   public configure(
     trackMode: TrackMode,
@@ -332,7 +333,15 @@ export class SnowEffectsSystem {
       const w = wheels[i];
       if (!w.grounded) continue;
       const intensity =
-        (w.surface === 'deep_snow' ? 1.25 : w.surface === 'packed_snow' ? 0.72 : w.surface === 'ice' ? 0.42 : 0.25) *
+        (w.surface === 'deep_snow'
+          ? 1.25
+          : w.surface === 'packed_snow'
+          ? 0.72
+          : w.surface === 'ice'
+          ? 0.42
+          : w.surface === 'asphalt'
+          ? 0.04
+          : 0.25) *
         (Math.min(1.2, speed / 9.5) * 0.65 + Math.min(1.4, w.slipMag) * 1.1);
       if (intensity > 0.1 && Math.random() < intensity * dt * 36) {
         this.spawnSpray(
@@ -418,30 +427,44 @@ export class SnowEffectsSystem {
       colAttr.needsUpdate = true;
     }
 
-    // 3. World-locked persistent tire tracks aligned to exact rendered terrain mesh!
+    // 3. World-locked persistent tire tracks aligned to actual wheel travel direction!
     if (this.decalPool && this.trackMode !== 'off') {
       let updated = false;
-      const spacing = this.trackMode === 'rt1024' ? 0.46 : this.trackMode === 'rt512' ? 0.5 : 0.56;
+      const spacing = this.trackMode === 'rt1024' ? 0.36 : this.trackMode === 'rt512' ? 0.42 : 0.48;
       for (let i = 0; i < 4; i++) {
         const w = wheels[i];
-        if (!w.grounded || w.surface === 'gravel') continue;
-        const dist = this.lastStampPos[i].distanceTo(w.contactPoint);
-        if (dist > spacing) {
-          this.lastStampPos[i].copy(w.contactPoint);
-          const gy = world.sampleHeight(w.contactPoint.x, w.contactPoint.z);
-          world.sampleNormal(w.contactPoint.x, w.contactPoint.z, this._norm);
-          this._pos.set(w.contactPoint.x, gy + 0.022, w.contactPoint.z);
-          this._quat.setFromUnitVectors(
-            this._up,
-            new THREE.Vector3(this._norm.x, this._norm.y, this._norm.z).normalize()
-          );
-          const qYaw = new THREE.Quaternion().setFromAxisAngle(
-            this._up,
-            params.carHeading + (w.isFront ? w.steerAngle : 0)
-          );
+        if (!w.grounded || w.surface === 'gravel' || w.surface === 'asphalt') {
+          this.lastStampPos[i].set(9999, 0, 9999);
+          continue;
+        }
+        const prev = this.lastStampPos[i];
+        if (prev.x > 9000) {
+          prev.copy(w.contactPoint);
+          continue;
+        }
+        const dx = w.contactPoint.x - prev.x;
+        const dz = w.contactPoint.z - prev.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 6) {
+          // Телепорт или респавн — просто переносим точку без растянутого следа
+          prev.copy(w.contactPoint);
+          continue;
+        }
+        if (dist >= spacing) {
+          const midX = (prev.x + w.contactPoint.x) * 0.5;
+          const midZ = (prev.z + w.contactPoint.z) * 0.5;
+          const travelYaw = Math.atan2(dx, dz);
+          prev.copy(w.contactPoint);
+          const gy = world.sampleHeight(midX, midZ);
+          world.sampleNormal(midX, midZ, this._norm);
+          this._pos.set(midX, gy + 0.022, midZ);
+          this._normVec.set(this._norm.x, this._norm.y, this._norm.z).normalize();
+          this._quat.setFromUnitVectors(this._up, this._normVec);
+          const qYaw = new THREE.Quaternion().setFromAxisAngle(this._up, travelYaw);
           this._quat.multiply(qYaw);
-          const widthScale = w.surface === 'deep_snow' ? 1.24 : w.surface === 'ice' ? 0.85 : 1.02;
-          const lenScale = Math.min(1.5, Math.max(0.85, dist / 0.55));
+          const widthScale = w.surface === 'deep_snow' ? 1.18 : w.surface === 'ice' ? 0.82 : 0.96;
+          // Базовая длина плоскости 0.92м — слегка перекрываем отрезок, чтобы не было разрывов
+          const lenScale = Math.max(0.45, (dist * 1.18) / 0.92);
           this._scale.set(widthScale, 1, lenScale);
           this._mat4.compose(this._pos, this._quat, this._scale);
           this.decalPool.setMatrixAt(this.decalCursor, this._mat4);
@@ -453,6 +476,7 @@ export class SnowEffectsSystem {
         this.decalPool.instanceMatrix.needsUpdate = true;
       }
     }
+    void params.carHeading;
     void carPos;
   }
 

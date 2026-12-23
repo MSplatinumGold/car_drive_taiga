@@ -1,4 +1,4 @@
-import { createDefaultSave, GRAPHICS_PRESETS } from './constants';
+import { BETA_ONLY_ZHIGULI, createDefaultSave, GRAPHICS_PRESETS } from './constants';
 import type { GraphicsPresetId, SaveState, VehicleId } from './types';
 
 const STORAGE_KEY = 'taiga_drive_save_v2';
@@ -66,13 +66,16 @@ export function loadSaveState(
         : fallback.graphics;
 
     const validVehicle: VehicleId =
+      parsed.activeVehicle === 'niva' ||
       parsed.activeVehicle === 'zhiguli' ||
       parsed.activeVehicle === 'uaz469' ||
       parsed.activeVehicle === 'buhanka' ||
       parsed.activeVehicle === 'zil131' ||
       parsed.activeVehicle === 'kamaz4310'
         ? parsed.activeVehicle
-        : 'niva';
+        : BETA_ONLY_ZHIGULI
+          ? 'zhiguli'
+          : 'niva';
 
     return {
       activeVehicle: validVehicle,

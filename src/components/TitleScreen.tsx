@@ -1,5 +1,11 @@
-import { Car, Play, Settings, Wrench } from 'lucide-react';
-import { PRESET_LABELS, VEHICLE_SPECS } from '../game/constants';
+import { useEffect, useState } from 'react';
+import { Car, Maximize2, Minimize2, Play, Settings, Wrench } from 'lucide-react';
+import { BETA_ONLY_ZHIGULI, PRESET_LABELS, VEHICLE_SPECS } from '../game/constants';
+import {
+  isFullscreenActive,
+  isIosSafariLike,
+  toggleFullscreen,
+} from '../game/fullscreen';
 import type { GraphicsPresetId, VehicleId } from '../game/types';
 
 interface TitleScreenProps {
@@ -30,6 +36,33 @@ export function TitleScreen({
   onOpenSettings,
 }: TitleScreenProps) {
   const spec = VEHICLE_SPECS[activeVehicle];
+  const [fsActive, setFsActive] = useState(false);
+  const [fsHint, setFsHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sync = () => setFsActive(isFullscreenActive());
+    sync();
+    document.addEventListener('fullscreenchange', sync);
+    document.addEventListener('webkitfullscreenchange', sync);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      document.removeEventListener('webkitfullscreenchange', sync);
+    };
+  }, []);
+
+  const handleFullscreen = async () => {
+    setFsHint(null);
+    const result = await toggleFullscreen();
+    if (result === 'unsupported') {
+      setFsHint(
+        isIosSafariLike()
+          ? 'В iOS Safari используйте «Поделиться → На экран Домой».'
+          : 'Браузер не поддерживает полноэкранный режим.'
+      );
+    } else if (result === 'failed') {
+      setFsHint('Не удалось переключить полный экран.');
+    }
+  };
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-10">
@@ -43,23 +76,44 @@ export function TitleScreen({
       />
 
       {/* Top row */}
-      <div className="relative z-10 flex items-start justify-between">
+      <div className="relative z-10 flex items-start justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tracking-wide text-slate-300">
           <span>Свободные покатушки без поломок</span>
           <span aria-hidden="true">·</span>
-          <span>6 советских машин + прицеп</span>
+          <span>
+            {BETA_ONLY_ZHIGULI
+              ? 'Бета · Жигули 2105 + прицеп'
+              : '6 советских машин + прицеп'}
+          </span>
           <span aria-hidden="true">·</span>
           <span className="text-emerald-400">Всё бесплатно</span>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-3">
-          <button
-            onClick={onOpenSettings}
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-400/25 bg-[#0b1220]/85 text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
-            title="Настройки графики и физики"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleFullscreen}
+              className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/85 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
+              title={fsActive ? 'Выйти из полного экрана' : 'На весь экран'}
+            >
+              {fsActive ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              <span className="hidden sm:inline">
+                {fsActive ? 'Обычный' : 'На весь экран'}
+              </span>
+            </button>
+            <button
+              onClick={onOpenSettings}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-400/25 bg-[#0b1220]/85 text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
+              title="Настройки графики и физики"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
+          {fsHint && (
+            <div className="max-w-xs rounded-md border border-amber-400/35 bg-[#0b1220]/95 px-2.5 py-1 text-right text-[11px] text-amber-200">
+              {fsHint}
+            </div>
+          )}
         </div>
       </div>
 
@@ -102,7 +156,8 @@ export function TitleScreen({
           </svg>
 
           <p className="mt-1 max-w-md text-sm leading-relaxed text-slate-300">
-            Большой живой мир тайги для чилловых покатушек: 6 советских машин и прицеп, дрифт по льду и снегу, смена сезонов и погоды, северное сияние, ретро-магнитола и живое зеркало в салоне.
+            Большой живой мир тайги для чилловых покатушек:{' '}
+            {BETA_ONLY_ZHIGULI ? 'Жигули 2105 и прицеп' : '6 советских машин и прицеп'}, дрифт по льду и снегу, смена сезонов и погоды, северное сияние, ретро-магнитола и живое зеркало в салоне.
           </p>
         </div>
 

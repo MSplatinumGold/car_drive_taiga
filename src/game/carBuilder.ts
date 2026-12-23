@@ -87,48 +87,50 @@ function makeMat(
     side?: THREE.Side;
   }
 ): THREE.Material {
+  // Передаём опциональные параметры только если они определены,
+  // иначе Three.js спамит предупреждениями "parameter '...' has value of undefined".
+  const common: {
+    color: number | string;
+    emissive: number;
+    emissiveIntensity: number;
+    side: THREE.Side;
+    map?: THREE.Texture;
+    transparent?: boolean;
+    opacity?: number;
+  } = {
+    color: opts.color,
+    emissive: opts.emissive ?? 0x000000,
+    emissiveIntensity: opts.emissiveIntensity ?? 0,
+    side: opts.side ?? THREE.FrontSide,
+  };
+  if (opts.map !== undefined) common.map = opts.map;
+  if (opts.transparent !== undefined) common.transparent = opts.transparent;
+  if (opts.opacity !== undefined) common.opacity = opts.opacity;
+
   if (tier === 'lambert') {
-    return new THREE.MeshLambertMaterial({
-      color: opts.color,
-      map: opts.map,
-      transparent: opts.transparent,
-      opacity: opts.opacity,
-      emissive: opts.emissive ?? 0x000000,
-      emissiveIntensity: opts.emissiveIntensity ?? 0,
-      side: opts.side ?? THREE.FrontSide,
-    });
+    return new THREE.MeshLambertMaterial(common);
   }
+  const bump =
+    opts.bumpMap !== undefined
+      ? { bumpMap: opts.bumpMap, bumpScale: opts.bumpScale ?? 0.02 }
+      : {};
   if (tier === 'physical' && (opts.clearcoat ?? 0) > 0) {
     return new THREE.MeshPhysicalMaterial({
-      color: opts.color,
+      ...common,
+      ...bump,
       roughness: opts.roughness ?? 0.34,
       metalness: opts.metalness ?? 0.3,
       clearcoat: opts.clearcoat ?? 0.85,
       clearcoatRoughness: 0.22,
       envMapIntensity: opts.envMapIntensity ?? 0.55,
-      map: opts.map,
-      bumpMap: opts.bumpMap,
-      bumpScale: opts.bumpScale ?? 0.02,
-      transparent: opts.transparent,
-      opacity: opts.opacity,
-      emissive: opts.emissive ?? 0x000000,
-      emissiveIntensity: opts.emissiveIntensity ?? 0,
-      side: opts.side ?? THREE.FrontSide,
     });
   }
   return new THREE.MeshStandardMaterial({
-    color: opts.color,
+    ...common,
+    ...bump,
     roughness: opts.roughness ?? 0.6,
     metalness: opts.metalness ?? 0.15,
     envMapIntensity: opts.envMapIntensity ?? 0.25,
-    map: opts.map,
-    bumpMap: opts.bumpMap,
-    bumpScale: opts.bumpScale ?? 0.02,
-    transparent: opts.transparent,
-    opacity: opts.opacity,
-    emissive: opts.emissive ?? 0x000000,
-    emissiveIntensity: opts.emissiveIntensity ?? 0,
-    side: opts.side ?? THREE.FrontSide,
   });
 }
 
@@ -1309,8 +1311,7 @@ export function buildCarRig(
     makeMat(tier, {
       color: 0xffffff,
       map: tex.tireAlbedo,
-      bumpMap: tier === 'lambert' ? undefined : tex.tireBump,
-      bumpScale: 0.04,
+      ...(tier !== 'lambert' ? { bumpMap: tex.tireBump, bumpScale: 0.04 } : {}),
       roughness: 0.92,
       metalness: 0.02,
       envMapIntensity: 0.08,
@@ -1582,8 +1583,7 @@ export function buildTrailerRig(
     makeMat(tier, {
       color: 0xffffff,
       map: tex.tireAlbedo,
-      bumpMap: tier === 'lambert' ? undefined : tex.tireBump,
-      bumpScale: 0.04,
+      ...(tier !== 'lambert' ? { bumpMap: tex.tireBump, bumpScale: 0.04 } : {}),
       roughness: 0.92,
       envMapIntensity: 0.08,
     })

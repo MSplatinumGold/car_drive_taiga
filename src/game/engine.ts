@@ -29,6 +29,8 @@ import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import type {
   AudioSettings,
   CameraMode,
+  DebugErrorEntry,
+  DebugSnapshot,
   GamePhase,
   GraphicsPresetId,
   GraphicsSettings,
@@ -258,6 +260,7 @@ export class TaigaGameEngine {
   private heaterOn = true;
   private frostLevel = 0.08;
   private radioMode: RadioMode = 'off';
+  private wasFlippedToast = false;
   private mirrorRT: THREE.WebGLRenderTarget | null = null;
   private rearCam: THREE.PerspectiveCamera;
 
@@ -298,6 +301,7 @@ export class TaigaGameEngine {
   private cameraZoom = 1.0;
   private cameraZoomTarget = 1.0;
   private activeTouchPts = new Map<number, { x: number; y: number }>();
+  private dragPointerId: number | null = null;
   private lastPinchDist = 0;
   private shakeIntensity = 0;
   private hitstopTimer = 0;
@@ -315,7 +319,13 @@ export class TaigaGameEngine {
   private hudEmitTimer = 0;
   private fpsSamples = 0;
   private fpsAccum = 0;
+  private frameMsAccum = 0;
+  private frameMsMaxSample = 0;
   private currentFps = 60;
+  private currentFrameMsAvg = 16.7;
+  private currentFrameMsMax = 16.7;
+  private debugErrors: DebugErrorEntry[] = [];
+  private nextDebugErrorId = 1;
   private lowFpsDuration = 0;
   private suggestLowerGraphics = false;
   private toast: { text: string; tone: 'info' | 'warn' | 'good' | 'bad'; ttl: number } | null = null;
@@ -357,6 +367,9 @@ export class TaigaGameEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
+    // Отключаем autoReset, иначе EffectComposer сбрасывает статистику на финальном OutputPass (1 треугольник).
+    this.renderer.info.autoReset = false;
 
     // Scene & Camera
     this.scene = new THREE.Scene();
@@ -958,7 +971,14 @@ export class TaigaGameEngine {
       this.audio.playClick(this.radioMode !== 'off');
       this.showToast(`Магнитола: ${RADIO_LABELS[this.radioMode]}`, 'info');
     } else if (action === 'tow') {
-      this.towToSawmill();
+      if (this.physics.isFlipped) {
+        this.physics.flipUprightInPlace();
+        this.wasFlippedToast = false;
+        this.audio.playClick(true);
+        this.showToast('Машина возвращена на колёса', 'good');
+      } else {
+        this.towToSawmill();
+      }
     }
     this.emitHud();
   }
@@ -977,6 +997,66 @@ export class TaigaGameEngine {
     this.showToast(`Перемещение: ${loc.name}`, 'good');
     this.phase = 'playing';
     this.emitHud();
+  }
+
+  public teleportToCoords(x: number, z: number): void {
+    this.physics.resetAt(x, z, 0);
+    this.audio.playClick(true);
+    this.showToast(`Телепорт: ${Math.round(x)}, ${Math.round(z)}`, 'info');
+    this.phase = 'playing';
+    this.emitHud();
+  }
+
+  public clearDebugErrors(): void {
+    this.debugErrors = [];
+  }
+
+  public getDebugSnapshot(): DebugSnapshot {
+    const wheelLabels = ['FL', 'FR', 'RL', 'RR'];
+    const headingDeg = Math.round(((this.physics.getHeadingRad() * 180) / Math.PI + 360) % 360);
+    const info = this.renderer.info;
+    return {
+      fps: this.currentFps,
+      frameMsAvg: this.currentFrameMsAvg,
+      frameMsMax: this.currentFrameMsMax,
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      programs: info.programs ? info.programs.length : 0,
+      canvasWidth: this.renderer.domElement.width,
+      canvasHeight: this.renderer.domElement.height,
+      pixelRatio: this.renderer.getPixelRatio(),
+      drawDistance: this.save.graphics.drawDistance,
+      forestDensity: this.save.graphics.forestDensity,
+      treeDensityLimit: this.world.treeDensityLimit,
+      rockDensityLimit: this.world.rockDensityLimit,
+      treesTotal: this.world.trees.length,
+      rocksTotal: this.world.rocks.length,
+      collidersTotal: this.world.colliders.length,
+      vehicleId: this.save.activeVehicle,
+      x: this.physics.pos.x,
+      y: this.physics.pos.y,
+      z: this.physics.pos.z,
+      headingDeg,
+      speedKmh: Math.round(Math.abs(this.physics.speedKmh)),
+      rpm: Math.round(this.physics.rpm),
+      gear: this.physics.gear,
+      turboBoost: this.physics.turboBoost,
+      boggedFactor: this.physics.boggedFactor,
+      isSoftwareGl: this.isSoftwareGl,
+      wheels: this.physics.wheels.map((w, idx) => ({
+        id: w.id,
+        label: wheelLabels[idx] ?? `W${idx}`,
+        grounded: w.grounded,
+        loadN: w.loadN,
+        slipRatio: w.slipRatio,
+        slipMag: w.slipMag,
+        surface: w.surface,
+        snowDepth: w.snowDepth,
+      })),
+      errors: this.debugErrors,
+    };
   }
 
   // --- Free Sandbox Garage & Tuning (Everything is FREE!) ---
@@ -1153,11 +1233,13 @@ export class TaigaGameEngine {
         const pts = Array.from(this.activeTouchPts.values());
         this.lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         this.pointerDragging = false;
+        this.dragPointerId = null;
         return;
       }
     }
-    if (this.phase === 'playing') {
+    if (this.phase === 'playing' && this.dragPointerId === null) {
       this.pointerDragging = true;
+      this.dragPointerId = e.pointerId;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
     }
@@ -1183,7 +1265,7 @@ export class TaigaGameEngine {
       this.pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       this.pointerMoved = true;
     }
-    if (!this.pointerDragging) return;
+    if (!this.pointerDragging || e.pointerId !== this.dragPointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
@@ -1207,7 +1289,10 @@ export class TaigaGameEngine {
       this.activeTouchPts.delete(e.pointerId);
       if (this.activeTouchPts.size < 2) this.lastPinchDist = 0;
     }
-    this.pointerDragging = false;
+    if (e.pointerId === this.dragPointerId) {
+      this.pointerDragging = false;
+      this.dragPointerId = null;
+    }
   };
 
   private readonly onWheel = (e: WheelEvent) => {
@@ -1230,11 +1315,34 @@ export class TaigaGameEngine {
     e.preventDefault();
   };
 
+  private pushDebugError(kind: 'error' | 'rejection', rawMsg: string): void {
+    const clean = rawMsg
+      .replace(/(token|apikey|api_key|password|secret)=[^&\s]+/gi, '$1=***')
+      .slice(0, 260);
+    const now = new Date();
+    const time = now.toTimeString().slice(0, 8);
+    this.debugErrors = [
+      { id: this.nextDebugErrorId++, time, kind, message: clean },
+      ...this.debugErrors,
+    ].slice(0, 30);
+  }
+
+  private readonly onWindowError = (e: ErrorEvent) => {
+    this.pushDebugError('error', e.message || 'Неизвестная ошибка скрипта');
+  };
+
+  private readonly onUnhandledRejection = (e: PromiseRejectionEvent) => {
+    const reason = e.reason instanceof Error ? e.reason.message : String(e.reason);
+    this.pushDebugError('rejection', reason || 'Отклонённый Promise');
+  };
+
   private bindEvents(): void {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('error', this.onWindowError);
+    window.addEventListener('unhandledrejection', this.onUnhandledRejection);
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('pointermove', this.onPointerMove);
@@ -1293,12 +1401,19 @@ export class TaigaGameEngine {
 
     // FPS tracking (gentle recommendation if GPU struggles on high preset & not intentionally capped)
     if (rawDt > 0.001) {
+      const frameMs = rawDt * 1000;
       this.fpsSamples++;
       this.fpsAccum += 1 / rawDt;
+      this.frameMsAccum += frameMs;
+      if (frameMs > this.frameMsMaxSample) this.frameMsMaxSample = frameMs;
       if (this.fpsSamples >= Math.max(8, Math.min(18, fpsLimit > 0 ? Math.round(fpsLimit * 0.4) : 18))) {
         this.currentFps = Math.round(this.fpsAccum / this.fpsSamples);
+        this.currentFrameMsAvg = this.frameMsAccum / this.fpsSamples;
+        this.currentFrameMsMax = this.frameMsMaxSample;
         this.fpsSamples = 0;
         this.fpsAccum = 0;
+        this.frameMsAccum = 0;
+        this.frameMsMaxSample = 0;
         const userCappedLow = fpsLimit > 0 && fpsLimit <= 30;
         if (
           this.phase === 'playing' &&
@@ -1390,6 +1505,12 @@ export class TaigaGameEngine {
           });
           this.accumulator -= FIXED_DT;
         }
+      }
+      if (this.physics.isFlipped && !this.wasFlippedToast) {
+        this.wasFlippedToast = true;
+        this.showToast('Машина перевернулась — нажмите R, чтобы поставить на колёса', 'warn');
+      } else if (!this.physics.isFlipped && this.wasFlippedToast) {
+        this.wasFlippedToast = false;
       }
     } else if (this.phase === 'title') {
       // Gentle idling engine on title screen
@@ -1667,6 +1788,9 @@ export class TaigaGameEngine {
       isDiesel: this.physics.spec.isDiesel,
     });
 
+    // Сбрасываем счётчики renderer.info один раз на кадр (учитывает зеркало, сцену и пост-обработку)
+    this.renderer.info.reset();
+
     // Live Rearview Mirror Render Pass (in cockpit view on medium+ WebGL!)
     if (
       this.phase === 'playing' &&
@@ -1939,6 +2063,8 @@ export class TaigaGameEngine {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('error', this.onWindowError);
+    window.removeEventListener('unhandledrejection', this.onUnhandledRejection);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);

@@ -1,9 +1,10 @@
 import { Check, PaintBucket, X } from 'lucide-react';
 import {
+  BETA_ONLY_ZHIGULI,
   SOVIET_PAINTS,
   UPGRADE_CATALOG,
-  VEHICLE_ORDER,
   VEHICLE_SPECS,
+  VISIBLE_VEHICLE_ORDER,
 } from '../game/constants';
 import type { SaveState, UpgradeId, VehicleId } from '../game/types';
 
@@ -57,9 +58,14 @@ export function BaseModal({
         {/* Content */}
         <div className="taiga-scroll flex-1 overflow-y-auto p-6">
           <div className="flex flex-col gap-6">
-            {/* All 6 Soviet vehicles switcher */}
+            {/* Vehicle switcher (in beta focused on Zhiguli 2105; others accessible via F3) */}
+            {BETA_ONLY_ZHIGULI && (
+              <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+                В бете фокус на <span className="font-semibold text-white">Жигули 2105</span>. Остальные 5 машин скрыты из гаража, но доступны для езды через панель диагностики (<span className="font-semibold">F3</span> → Бета).
+              </div>
+            )}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {VEHICLE_ORDER.map((id) => {
+              {VISIBLE_VEHICLE_ORDER.map((id) => {
                 const v = VEHICLE_SPECS[id];
                 const active = save.activeVehicle === id;
                 return (

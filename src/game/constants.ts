@@ -155,6 +155,14 @@ export const VEHICLE_ORDER: VehicleId[] = [
   'kamaz4310',
 ];
 
+// Флаг беты: в обычном гараже показывается только Жигули 2105;
+// остальные 5 машин остаются рабочими и доступны через админ-дебаг-панель (F3).
+export const BETA_ONLY_ZHIGULI = true;
+
+export const VISIBLE_VEHICLE_ORDER: VehicleId[] = BETA_ONLY_ZHIGULI
+  ? ['zhiguli']
+  : VEHICLE_ORDER;
+
 export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
   niva: {
     id: 'niva',
@@ -200,31 +208,32 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
   zhiguli: {
     id: 'zhiguli',
     name: 'Жигули 2105',
-    subtitle: 'ВАЗ-2105 · Задний привод · Дрифт',
+    subtitle: 'ВАЗ-2105 · 1.3 л · Задний привод',
     massKg: 995,
     wheelBase: 2.42,
     trackWidth: 1.48,
     wheelRadius: 0.31,
     wheelWidth: 0.19,
     suspensionRest: 0.44,
-    suspensionTravel: 0.19,
-    springStiffness: 25500,
-    compressionDamping: 2700,
-    reboundDamping: 4400,
-    antiRollStiffness: 13200,
-    cgHeight: 0.52,
+    suspensionTravel: 0.2,
+    springStiffness: 21500,
+    compressionDamping: 3400,
+    reboundDamping: 5200,
+    antiRollStiffness: 6800,
+    cgHeight: 0.56,
     isAwd: false,
     hasLowRange: false,
     hasDiffLock: false,
-    maxSteerAngle: 0.76,
-    peakTorqueNm: 510,
-    idleRpm: 960,
-    redlineRpm: 7600,
-    gearRatios: [-3.0, 3.25, 2.02, 1.34, 0.94, 0.72],
-    finalDrive: 3.5,
+    maxSteerAngle: 0.62,
+    // Реальные ТТХ ВАЗ-2105 1.3 л: ~92-96 Н·м @ 3400 об/мин, 64 л.с., 0-100 ~18 с, макс. ~145 км/ч
+    peakTorqueNm: 96,
+    idleRpm: 880,
+    redlineRpm: 6000,
+    gearRatios: [-3.53, 3.667, 2.1, 1.361, 1.0, 0.82],
+    finalDrive: 3.9,
     lowRangeRatio: 1.0,
     fuelCapacityL: 39,
-    baseGrip: 1.04,
+    baseGrip: 1.0,
     bellyClearance: 0.17,
     roofRackY: 1.35,
     bodyLength: 4.12,
@@ -232,10 +241,11 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     bodyHeight: 1.3,
     maxCargoSlots: 4,
     isDiesel: false,
-    steeringResponse: 1.4,
-    brakeForceN: 16200,
+    steeringResponse: 0.92,
+    brakeForceN: 10800,
     frontBrakeBias: 0.66,
-    aeroDragCoeff: 0.1,
+    // 0.5 * rho * Cd * A ≈ 0.5 * 1.225 * 0.42 * 1.88 ≈ 0.48
+    aeroDragCoeff: 0.48,
     hitchOffsetZ: -2.18,
   },
   uaz469: {
@@ -495,31 +505,38 @@ export const SURFACE_PHYSICS: Record<
     color: string;
   }
 > = {
+  asphalt: {
+    label: 'Асфальт (тест)',
+    mu: 0.96,
+    rollingResist: 0.011,
+    dragFactor: 0.004,
+    color: '#475569',
+  },
   packed_snow: {
     label: 'Укатанная колея',
-    mu: 0.72,
-    rollingResist: 0.008,
-    dragFactor: 0.02,
+    mu: 0.54,
+    rollingResist: 0.018,
+    dragFactor: 0.025,
     color: '#cbd5e1',
   },
   deep_snow: {
     label: 'Глубокий пухляк',
-    mu: 0.6,
-    rollingResist: 0.018,
-    dragFactor: 0.08,
+    mu: 0.39,
+    rollingResist: 0.038,
+    dragFactor: 0.11,
     color: '#93c5fd',
   },
   ice: {
     label: 'Гололёд / озеро',
-    mu: 0.3,
-    rollingResist: 0.004,
-    dragFactor: 0.005,
+    mu: 0.18,
+    rollingResist: 0.008,
+    dragFactor: 0.006,
     color: '#38bdf8',
   },
   gravel: {
     label: 'Мёрзлый грунт',
-    mu: 0.92,
-    rollingResist: 0.007,
+    mu: 0.82,
+    rollingResist: 0.013,
     dragFactor: 0.01,
     color: '#d6a679',
   },
@@ -684,7 +701,7 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
   });
 
   return {
-    activeVehicle: 'niva',
+    activeVehicle: BETA_ONLY_ZHIGULI ? 'zhiguli' : 'niva',
     vehicles: {
       niva: defaultVehicle('#234232'),
       zhiguli: defaultVehicle('#7f1d22'),

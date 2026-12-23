@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { BaseModal } from './components/BaseModal';
+import { DebugPanel } from './components/DebugPanel';
 import { HudOverlay } from './components/HudOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
@@ -12,6 +13,18 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [save, setSave] = useState<SaveState | null>(null);
+  const [debugOpen, setDebugOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'F3') {
+        e.preventDefault();
+        setDebugOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -104,8 +117,19 @@ export default function App() {
               onChangeMobileHud={(m) => engine.setMobileHud(m)}
               onAction={(a) => engine.triggerAction(a)}
               onTow={() => engine.towToSawmill()}
+              onOpenDebug={() => setDebugOpen(true)}
             />
           )}
+
+          <DebugPanel
+            open={debugOpen}
+            onClose={() => setDebugOpen(false)}
+            getSnapshot={() => engine.getDebugSnapshot()}
+            onClearErrors={() => engine.clearDebugErrors()}
+            onSwitchVehicle={(id) => engine.switchVehicle(id)}
+            onTeleportCoords={(x, z) => engine.teleportToCoords(x, z)}
+            onResetToSawmill={() => engine.towToSawmill()}
+          />
         </>
       )}
     </div>

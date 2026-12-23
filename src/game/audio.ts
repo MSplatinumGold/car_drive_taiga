@@ -338,6 +338,8 @@ export class TaigaAudioEngine {
     const snowFreq =
       params.surface === 'ice'
         ? 2200 + speedNorm * 1400
+        : params.surface === 'asphalt'
+        ? 820 + speedNorm * 680
         : params.surface === 'gravel'
         ? 680 + speedNorm * 520
         : params.surface === 'deep_snow'

@@ -60,7 +60,7 @@ export type HudMode = 'full' | 'minimal' | 'cockpit';
 export type MobileHudMode = 'auto' | 'on' | 'off';
 export type GearboxMode = 'manual' | 'auto';
 export type LightMode = 0 | 1 | 2; // 0=off, 1=low beam, 2=high beam + lightbar
-export type SurfaceType = 'packed_snow' | 'deep_snow' | 'ice' | 'gravel';
+export type SurfaceType = 'asphalt' | 'packed_snow' | 'deep_snow' | 'ice' | 'gravel';
 export type LocationId =
   | 'sawmill'
   | 'cordon'
@@ -263,3 +263,56 @@ export interface TouchInputState {
   handbrake: boolean;
   winch: boolean;
 }
+
+export interface DebugErrorEntry {
+  id: number;
+  time: string;
+  kind: 'error' | 'rejection';
+  message: string;
+}
+
+export interface DebugWheelSnapshot {
+  id: number;
+  label: string;
+  grounded: boolean;
+  loadN: number;
+  slipRatio: number;
+  slipMag: number;
+  surface: SurfaceType;
+  snowDepth: number;
+}
+
+export interface DebugSnapshot {
+  fps: number;
+  frameMsAvg: number;
+  frameMsMax: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  programs: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  pixelRatio: number;
+  drawDistance: number;
+  forestDensity: number;
+  treeDensityLimit: number;
+  rockDensityLimit: number;
+  treesTotal: number;
+  rocksTotal: number;
+  collidersTotal: number;
+  vehicleId: VehicleId;
+  x: number;
+  y: number;
+  z: number;
+  headingDeg: number;
+  speedKmh: number;
+  rpm: number;
+  gear: number;
+  turboBoost: number;
+  boggedFactor: number;
+  isSoftwareGl: boolean;
+  wheels: DebugWheelSnapshot[];
+  errors: DebugErrorEntry[];
+}
+

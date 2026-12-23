@@ -41,6 +41,23 @@ export function worldToBridgeLocal(x: number, z: number): { lx: number; lz: numb
   };
 }
 
+// Тестовый прямой участок асфальтированной дороги прямо от выезда с лесопилки (+Z)
+export const TEST_ASPHALT_STRIP = {
+  x: 0,
+  startZ: 22,
+  endZ: 322,
+  width: 9.0,
+  deckY: 0.0,
+};
+
+export function isOnTestAsphalt(x: number, z: number, margin = 0): boolean {
+  return (
+    Math.abs(x - TEST_ASPHALT_STRIP.x) < TEST_ASPHALT_STRIP.width * 0.5 + margin &&
+    z >= TEST_ASPHALT_STRIP.startZ - margin &&
+    z <= TEST_ASPHALT_STRIP.endZ + margin
+  );
+}
+
 export interface StaticCollider {
   id: number;
   x: number;
@@ -628,6 +645,24 @@ export class TaigaWorldData {
       h = h * (1 - mask) + BRIDGE_INFO.deckY * mask;
     }
 
+    // Выравниваем рельеф под тестовый асфальтовый участок (прямая от лесопилки z=22..322)
+    {
+      const halfW = TEST_ASPHALT_STRIP.width * 0.5;
+      const absAx = Math.abs(x - TEST_ASPHALT_STRIP.x);
+      const zOut =
+        z < TEST_ASPHALT_STRIP.startZ
+          ? TEST_ASPHALT_STRIP.startZ - z
+          : z > TEST_ASPHALT_STRIP.endZ
+          ? z - TEST_ASPHALT_STRIP.endZ
+          : 0;
+      if (absAx < halfW + 16 && zOut < 20) {
+        const sideT = 1 - smooth(Math.max(0, absAx - (halfW + 1.8)) / 14.2);
+        const endT = 1 - smooth(zOut / 20);
+        const mask = sideT * endT;
+        h = h * (1 - mask) + TEST_ASPHALT_STRIP.deckY * mask;
+      }
+    }
+
     // Gentle rolling outer taiga hills at the distant 2400m boundary
     const edgeDist = Math.max(Math.abs(x), Math.abs(z));
     if (edgeDist > WORLD_HALF - 210) {
@@ -673,7 +708,8 @@ export class TaigaWorldData {
         const mask =
           (dBase < 28 ? 0 : Math.min(1, (dBase - 28) / 14)) *
           (1 - wf) *
-          nearBridgeMask;
+          nearBridgeMask *
+          (isOnTestAsphalt(x, z, 6) ? 0 : 1);
         h += offset * mask;
       }
     }
@@ -724,6 +760,24 @@ export class TaigaWorldData {
       return gridY * (1 - blend) + BRIDGE_INFO.deckY * blend;
     }
 
+    // Идеально ровная плоскость тестового асфальта (физическая высота совпадает с мешем до 1 мм)
+    {
+      const halfW = TEST_ASPHALT_STRIP.width * 0.5;
+      const absAx = Math.abs(x - TEST_ASPHALT_STRIP.x);
+      const zOut =
+        z < TEST_ASPHALT_STRIP.startZ
+          ? TEST_ASPHALT_STRIP.startZ - z
+          : z > TEST_ASPHALT_STRIP.endZ
+          ? z - TEST_ASPHALT_STRIP.endZ
+          : 0;
+      if (absAx < halfW + 1.8 && zOut < 4.5) {
+        const sideT = 1 - smooth(Math.max(0, absAx - (halfW + 0.2)) / 1.6);
+        const endT = 1 - smooth(zOut / 4.5);
+        const blend = sideT * endT;
+        return gridY * (1 - blend) + TEST_ASPHALT_STRIP.deckY * blend;
+      }
+    }
+
     return gridY;
   }
 
@@ -757,6 +811,15 @@ export class TaigaWorldData {
       Math.abs(lz) < BRIDGE_INFO.length * 0.5
     ) {
       return { surface: 'gravel', snowDepth: 0.04, roadDist: 0 };
+    }
+
+    // Тестовый участок асфальтированной дороги
+    if (isOnTestAsphalt(x, z)) {
+      return {
+        surface: 'asphalt',
+        snowDepth: 0,
+        roadDist: Math.abs(x - TEST_ASPHALT_STRIP.x),
+      };
     }
 
     // Dynamic road event surface overrides
@@ -983,6 +1046,7 @@ export class TaigaWorldData {
       if (this.anyWaterFactor(x, z) > 0.08) continue;
       if (Math.hypot(x, z) < 38) continue;
       if (Math.hypot(x - BRIDGE_INFO.x, z - BRIDGE_INFO.z) < 28) continue;
+      if (isOnTestAsphalt(x, z, 7.5)) continue;
 
       let nearLoc = false;
       for (let i = 1; i < WORLD_LOCATIONS.length; i++) {
@@ -1073,6 +1137,7 @@ export class TaigaWorldData {
       if (this.anyWaterFactor(x, z) > 0.05) continue;
       if (Math.hypot(x, z) < 34) continue;
       if (Math.hypot(x - BRIDGE_INFO.x, z - BRIDGE_INFO.z) < 22) continue;
+      if (isOnTestAsphalt(x, z, 5.5)) continue;
       const road = this.roadDistance(x, z);
       if (road.dist < road.width * 0.5 + 1.8) continue;
       if (road.dist > 28 && rng() > 0.45) continue;
@@ -1093,6 +1158,7 @@ export class TaigaWorldData {
       const z = (rng() * 2 - 1) * (WORLD_HALF - 40);
       if (this.anyWaterFactor(x, z) > 0.14) continue;
       if (Math.hypot(x, z) < 36) continue;
+      if (isOnTestAsphalt(x, z, 6.5)) continue;
       const road = this.roadDistance(x, z);
       if (road.dist < road.width * 0.5 + 3.4) continue;
 
@@ -1120,6 +1186,7 @@ export class TaigaWorldData {
       const z = (rng() * 2 - 1) * (WORLD_HALF - 56);
       if (this.anyWaterFactor(x, z) > 0.05) continue;
       if (Math.hypot(x, z) < 38) continue;
+      if (isOnTestAsphalt(x, z, 6.0)) continue;
       const road = this.roadDistance(x, z);
       if (road.dist < road.width * 0.5 + 2.8 || road.dist > 44) continue;
       this.logs.push({

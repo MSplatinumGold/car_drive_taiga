@@ -1,0 +1,843 @@
+import { useEffect, useState } from 'react';
+import {
+  Camera,
+  CloudSnow,
+  Compass,
+  Eye,
+  Flame,
+  Fuel,
+  Gauge,
+  Lightbulb,
+  Map as MapIcon,
+  Menu,
+  Play,
+  Radio,
+  Sun,
+  Volume2,
+  VolumeX,
+  Wrench,
+  X,
+} from 'lucide-react';
+import {
+  RADIO_LABELS,
+  SURFACE_PHYSICS,
+  WORLD_LOCATIONS,
+} from '../game/constants';
+import type {
+  HudSnapshot,
+  LocationId,
+  RoadEventData,
+  TouchInputState,
+} from '../game/types';
+import {
+  BRIDGE_INFO,
+  LAKE_CENTER_X,
+  LAKE_CENTER_Z,
+  LAKE_RX,
+  LAKE_RZ,
+  POND_CENTER_X,
+  POND_CENTER_Z,
+  POND_RX,
+  POND_RZ,
+  WORLD_HALF,
+} from '../game/worldData';
+
+interface HudOverlayProps {
+  hud: HudSnapshot;
+  roads: Array<Array<{ x: number; z: number }>>;
+  roadEvents: RoadEventData[];
+  muted: boolean;
+  onOpenPause: () => void;
+  onOpenBase: () => void;
+  onCycleCamera: () => void;
+  onCycleTime: () => void;
+  onCycleWeather: () => void;
+  onCycleHud: () => void;
+  onToggleMute: () => void;
+  onTeleport: (locId: LocationId) => void;
+  onAction: (
+    action:
+      | 'engine'
+      | 'low'
+      | 'lock'
+      | 'chains'
+      | 'lights'
+      | 'wipers'
+      | 'can'
+      | 'pickup'
+      | 'tow'
+      | 'heater'
+      | 'tires'
+      | 'radio'
+  ) => void;
+  onSelectLowPreset: () => void;
+  onTouchChange: (partial: Partial<TouchInputState>) => void;
+}
+
+const CAMERA_LABEL: Record<HudSnapshot['cameraMode'], string> = {
+  chase_far: 'Сзади',
+  chase_near: 'Близко',
+  hood: 'Капот',
+  cockpit: 'Салон',
+  orbit: 'Обзор',
+};
+
+const TIME_LABEL: Record<HudSnapshot['timeOfDay'], string> = {
+  morning: 'Утро',
+  day: 'День',
+  sunset: 'Закат',
+  blue_hour: 'Синий час',
+  aurora: 'Сияние',
+  night: 'Ночь',
+  overcast: 'Пасмурно',
+};
+
+const WEATHER_LABEL: Record<HudSnapshot['weather'], string> = {
+  clear: 'Ясно',
+  snow: 'Снег',
+  blizzard: 'Метель',
+  fog: 'Туман',
+  diamond_dust: 'Алм. пыль',
+};
+
+const SHORT_MAP_LABELS: Record<string, string> = {
+  sawmill: 'База',
+  cordon: 'Кордон',
+  fisherman: 'Озеро',
+  logging_camp: 'Лесоп.',
+  weather_station: 'Метео',
+  buran_pass: 'Буран',
+  outpost: 'Застава',
+  river_ford: 'Брод',
+  quarry: 'Карьер',
+  radio_hub: 'Узел',
+};
+
+function TaigaMapSvg({
+  hud,
+  roads,
+  roadEvents,
+  size,
+  large = false,
+  onSelectLocation,
+}: {
+  hud: HudSnapshot;
+  roads: Array<Array<{ x: number; z: number }>>;
+  roadEvents: RoadEventData[];
+  size: number;
+  large?: boolean;
+  onSelectLocation?: (id: LocationId) => void;
+}) {
+  const mapCoord = (v: number) => ((v + WORLD_HALF) / (WORLD_HALF * 2)) * size;
+  const cx = mapCoord(hud.x);
+  const cz = mapCoord(hud.z);
+  const lakeX = mapCoord(LAKE_CENTER_X);
+  const lakeZ = mapCoord(LAKE_CENTER_Z);
+  const lakeRx = (LAKE_RX / (WORLD_HALF * 2)) * size;
+  const lakeRz = (LAKE_RZ / (WORLD_HALF * 2)) * size;
+  const pondX = mapCoord(POND_CENTER_X);
+  const pondZ = mapCoord(POND_CENTER_Z);
+  const pondRx = (POND_RX / (WORLD_HALF * 2)) * size;
+  const pondRz = (POND_RZ / (WORLD_HALF * 2)) * size;
+  const bx = mapCoord(BRIDGE_INFO.x);
+  const bz = mapCoord(BRIDGE_INFO.z);
+
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="block max-w-full">
+      <rect width={size} height={size} rx={large ? 10 : 6} fill="#0e172a" />
+
+      {/* Subtle grid */}
+      {large &&
+        [0.25, 0.5, 0.75].map((f) => (
+          <g key={f} opacity="0.12">
+            <line x1={size * f} y1={0} x2={size * f} y2={size} stroke="#94a3b8" strokeWidth="1" />
+            <line x1={0} y1={size * f} x2={size} y2={size * f} stroke="#94a3b8" strokeWidth="1" />
+          </g>
+        ))}
+
+      {/* Frozen lake & secondary river ford */}
+      <ellipse cx={lakeX} cy={lakeZ} rx={lakeRx} ry={lakeRz} fill="#264d6b" opacity="0.92" />
+      <ellipse cx={pondX} cy={pondZ} rx={pondRx} ry={pondRz} fill="#264d6b" opacity="0.88" />
+
+      {/* Connecting forest roads */}
+      {roads.map((poly, idx) => (
+        <polyline
+          key={idx}
+          points={poly.map((p) => `${mapCoord(p.x).toFixed(1)},${mapCoord(p.z).toFixed(1)}`).join(' ')}
+          fill="none"
+          stroke={idx < 4 ? '#cbd5e1' : idx < 9 ? '#94a3b8' : '#64748b'}
+          strokeWidth={large ? (idx < 4 ? 3.0 : idx < 9 ? 2.2 : 1.7) : idx < 4 ? 1.8 : 1.1}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeDasharray={idx >= 9 ? (large ? '6 4' : '3 2') : undefined}
+          opacity="0.86"
+        />
+      ))}
+
+      {/* Wooden bridge marker */}
+      <rect
+        x={bx - (large ? 5 : 2.5)}
+        y={bz - (large ? 3 : 1.5)}
+        width={large ? 10 : 5}
+        height={large ? 6 : 3}
+        fill="#d97706"
+        rx="1"
+      />
+
+      {/* Road events on full map */}
+      {large &&
+        roadEvents.map((ev) => {
+          const ex = mapCoord(ev.x);
+          const ey = mapCoord(ev.z);
+          const color =
+            ev.kind === 'ice_patch' || ev.kind === 'frozen_puddle'
+              ? '#38bdf8'
+              : ev.kind === 'wreck'
+              ? '#f97316'
+              : ev.kind === 'campfire'
+              ? '#ef4444'
+              : ev.kind === 'moose_crossing'
+              ? '#facc15'
+              : ev.kind === 'snowdrift'
+              ? '#e2e8f0'
+              : '#a16207';
+          return (
+            <circle
+              key={ev.id}
+              cx={ex}
+              cy={ey}
+              r={ev.kind === 'wreck' || ev.kind === 'campfire' ? 3.8 : 2.7}
+              fill={color}
+              opacity="0.92"
+            />
+          );
+        })}
+
+      {/* 10 Landmarks */}
+      {WORLD_LOCATIONS.map((loc) => {
+        const lx = mapCoord(loc.x);
+        const lz = mapCoord(loc.z);
+        const isBase = loc.id === 'sawmill';
+        const labelOffset = loc.id === 'weather_station' || loc.id === 'buran_pass' ? -9 : 13;
+        return (
+          <g
+            key={loc.id}
+            onClick={large && onSelectLocation ? () => onSelectLocation(loc.id) : undefined}
+            className={large ? 'cursor-pointer' : undefined}
+          >
+            {large && (
+              <circle cx={lx} cy={lz} r={14} fill="transparent" />
+            )}
+            <circle
+              cx={lx}
+              cy={lz}
+              r={large ? (isBase ? 7 : 5.6) : isBase ? 3.5 : 2.6}
+              fill={isBase ? '#f59e0b' : '#38bdf8'}
+              stroke="#0f172a"
+              strokeWidth={large ? 2 : 1}
+            />
+            <text
+              x={lx}
+              y={lz + (large ? labelOffset * 1.15 : labelOffset * 0.72)}
+              textAnchor="middle"
+              fontSize={large ? 11.5 : 7}
+              fontWeight="600"
+              fill={isBase ? '#fbbf24' : '#e2e8f0'}
+            >
+              {large ? loc.shortName : SHORT_MAP_LABELS[loc.id] ?? loc.shortName}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Player car directional arrow */}
+      <g
+        transform={`translate(${cx} ${cz}) rotate(${(-hud.headingRad * 180) / Math.PI + 180})`}
+      >
+        <polygon
+          points={large ? '0,-10 7,8 0,4 -7,8' : '0,-5.5 4,4.5 0,2 -4,4.5'}
+          fill="#f8fafc"
+          stroke="#0b1220"
+          strokeWidth="1.2"
+        />
+      </g>
+    </svg>
+  );
+}
+
+/**
+ * Procedural radial crystalline windshield frost overlay (NO backdrop-blur!).
+ * Intensifies around edges in blizzard/cold when heater is off; clears cleanly when heater is on.
+ */
+function FrostOverlay({ level, inCabin }: { level: number; inCabin: boolean }) {
+  if (level <= 0.03) return null;
+  const effective = Math.min(1, level * (inCabin ? 1.0 : 0.62));
+  return (
+    <div
+      className="pointer-events-none fixed inset-0 z-[5]"
+      style={{
+        opacity: effective,
+        background: `radial-gradient(ellipse at 50% 48%, rgba(205,230,250,0) ${Math.max(12, 58 - effective * 36)}%, rgba(196,224,248,${0.48 * effective}) ${Math.max(46, 86 - effective * 22)}%, rgba(226,242,255,${0.86 * effective}) 100%)`,
+      }}
+    >
+      <svg className="h-full w-full opacity-55" viewBox="0 0 100 100" preserveAspectRatio="none">
+        <defs>
+          <radialGradient id="frostRing" cx="50%" cy="50%" r="58%">
+            <stop offset="45%" stopColor="#dbeeff" stopOpacity="0" />
+            <stop offset="100%" stopColor="#e8f4ff" stopOpacity="0.85" />
+          </radialGradient>
+        </defs>
+        <rect width="100" height="100" fill="url(#frostRing)" />
+        {/* Delicate ice crystals framing corners */}
+        <g stroke="#f0f9ff" strokeWidth="0.18" opacity={Math.min(0.9, effective * 1.1)}>
+          <path d="M0,0 L12,9 M4,0 L8,14 M0,6 L15,11" />
+          <path d="M100,0 L88,9 M96,0 L92,14 M100,6 L85,11" />
+          <path d="M0,100 L14,88 M6,100 L10,83 M0,92 L16,86" />
+          <path d="M100,100 L86,88 M94,100 L90,83 M100,92 L84,86" />
+        </g>
+      </svg>
+    </div>
+  );
+}
+
+export function HudOverlay({
+  hud,
+  roads,
+  roadEvents,
+  muted,
+  onOpenPause,
+  onOpenBase,
+  onCycleCamera,
+  onCycleTime,
+  onCycleWeather,
+  onCycleHud,
+  onToggleMute,
+  onTeleport,
+  onAction,
+  onSelectLowPreset,
+  onTouchChange,
+}: HudOverlayProps) {
+  const [mapOpen, setMapOpen] = useState(false);
+
+  // Toggle full-screen Taiga Map with hotkey G!
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.code === 'KeyG') {
+        setMapOpen((prev) => !prev);
+      } else if (e.code === 'Escape' && mapOpen) {
+        setMapOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mapOpen]);
+
+  const gearLabel = hud.gear === -1 ? 'R' : hud.gear === 0 ? 'N' : String(hud.gear);
+  const fuelPct = Math.round((hud.fuelL / Math.max(1, hud.fuelCapacityL)) * 100);
+  const rpmPct = Math.min(100, (hud.rpm / Math.max(1, hud.redlineRpm)) * 100);
+  const surfInfo = SURFACE_PHYSICS[hud.surface];
+  const minDmg = Math.min(
+    hud.damage.body,
+    hud.damage.engine,
+    hud.damage.suspension,
+    hud.damage.transmission,
+    hud.damage.fuelTank
+  );
+  const inCabin = hud.cameraMode === 'cockpit' || hud.cameraMode === 'hood';
+
+  // Full-screen interactive Taiga Map Modal (with click-to-teleport!)
+  const mapModal = mapOpen && (
+    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#060b14]/82 p-4">
+      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-400/25 bg-[#0e1626] text-slate-100 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-400/15 px-5 py-3.5">
+          <div>
+            <h3 className="font-display text-lg font-bold text-white">Карта тайги (2400×2400 м)</h3>
+            <p className="text-xs text-slate-400">
+              Нажмите на любую точку, чтобы мгновенно переместиться
+            </p>
+          </div>
+          <button
+            onClick={() => setMapOpen(false)}
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-400/25 text-slate-300 hover:border-amber-400/60 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-col items-center gap-4 overflow-y-auto p-5 sm:flex-row sm:items-start">
+          <div className="shrink-0 rounded-xl border border-slate-400/20 bg-[#0b1220] p-2">
+            <TaigaMapSvg
+              hud={hud}
+              roads={roads}
+              roadEvents={roadEvents}
+              size={360}
+              large
+              onSelectLocation={(id) => {
+                onTeleport(id);
+                setMapOpen(false);
+              }}
+            />
+          </div>
+
+          <div className="flex w-full flex-col gap-2">
+            <div className="text-xs font-semibold text-slate-300">Локации</div>
+            {WORLD_LOCATIONS.map((loc) => {
+              const dist = Math.round(Math.hypot(loc.x - hud.x, loc.z - hud.z));
+              return (
+                <button
+                  key={loc.id}
+                  onClick={() => {
+                    onTeleport(loc.id);
+                    setMapOpen(false);
+                  }}
+                  className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-400/15 bg-[#131d31] px-3 py-2 text-left text-xs transition-colors hover:border-amber-400/60"
+                >
+                  <div>
+                    <div className="font-semibold text-white">{loc.name}</div>
+                    <div className="text-[10px] text-slate-400">{loc.description}</div>
+                  </div>
+                  <span className="ml-2 shrink-0 font-semibold text-amber-400 tabular-nums">
+                    {dist} м
+                  </span>
+                </button>
+              );
+            })}
+
+            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-400">
+              <span>● <span className="text-sky-400">Лёд/лужа</span></span>
+              <span>● <span className="text-orange-400">Авария</span></span>
+              <span>● <span className="text-red-400">Костёр</span></span>
+              <span>● <span className="text-yellow-400">Лоси</span></span>
+              <span>● <span className="text-amber-700">Ветки/дерево</span></span>
+              <span>● <span className="text-slate-200">Перемёт</span></span>
+              <span>■ <span className="text-amber-500">Мост</span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Cockpit-only HUD mode
+  if (hud.hudMode === 'cockpit') {
+    return (
+      <>
+        <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />
+        <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3">
+          <div className="flex items-start justify-between">
+            <div className="pointer-events-auto flex items-center gap-1.5">
+              <button
+                onClick={onCycleHud}
+                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-slate-400/20 bg-[#0b1220]/70 px-2.5 text-[11px] font-medium text-slate-200 hover:border-amber-400/60"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Салон (Tab)
+              </button>
+              <button
+                onClick={() => setMapOpen(true)}
+                className="flex h-8 cursor-pointer items-center gap-1 rounded-md border border-slate-400/20 bg-[#0b1220]/70 px-2 text-[11px] font-medium text-slate-200 hover:border-amber-400/60"
+              >
+                <MapIcon className="h-3.5 w-3.5" />
+                G
+              </button>
+              <button
+                onClick={onOpenPause}
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-slate-400/20 bg-[#0b1220]/70 text-slate-200 hover:border-amber-400/60"
+              >
+                <Menu className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <button
+              onClick={onOpenBase}
+              className="pointer-events-auto flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-amber-500 px-3 text-xs font-bold text-slate-950"
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              Гараж (B)
+            </button>
+          </div>
+          {hud.toast && (
+            <div className="self-center rounded-md border border-slate-400/25 bg-[#0b1220]/88 px-3 py-1.5 text-xs font-medium text-white">
+              {hud.toast.text}
+            </div>
+          )}
+        </div>
+        {mapModal}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />
+
+      <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-4">
+        {/* Top Bar */}
+        <div className="flex items-start justify-between gap-3">
+          {/* Top-left controls */}
+          <div className="flex flex-col gap-2">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+              <button
+                onClick={onOpenPause}
+                className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/82 px-2.5 text-xs font-semibold text-slate-100 hover:border-amber-400/60"
+                title="Пауза и настройки (Esc)"
+              >
+                <Menu className="h-4 w-4" />
+                <span className="hidden sm:inline">Меню</span>
+              </button>
+
+              <button
+                onClick={onCycleCamera}
+                className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/82 px-2.5 text-xs font-medium text-slate-200 hover:border-amber-400/60"
+                title="Сменить камеру (C)"
+              >
+                <Camera className="h-3.5 w-3.5 text-sky-400" />
+                {CAMERA_LABEL[hud.cameraMode]}
+              </button>
+
+              <button
+                onClick={onCycleTime}
+                className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/82 px-2.5 text-xs font-medium text-slate-200 hover:border-amber-400/60"
+                title="Время суток"
+              >
+                <Sun className="h-3.5 w-3.5 text-amber-400" />
+                {TIME_LABEL[hud.timeOfDay]}
+              </button>
+
+              <button
+                onClick={onCycleWeather}
+                className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/82 px-2.5 text-xs font-medium text-slate-200 hover:border-amber-400/60"
+                title="Погода"
+              >
+                <CloudSnow className="h-3.5 w-3.5 text-sky-300" />
+                {WEATHER_LABEL[hud.weather]}
+              </button>
+
+              <button
+                onClick={onCycleHud}
+                className="flex h-9 cursor-pointer items-center gap-1 rounded-lg border border-slate-400/25 bg-[#0b1220]/82 px-2.5 text-xs font-medium text-slate-200 hover:border-amber-400/60"
+                title="Режим HUD (Tab)"
+              >
+                <Eye className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                onClick={onToggleMute}
+                className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-400/25 bg-[#0b1220]/82 text-slate-200 hover:border-amber-400/60"
+                title="Звук (M)"
+              >
+                {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+            </div>
+
+            {/* Quiet free-roam location readout */}
+            <div className="flex w-fit items-center gap-2 rounded-lg border border-slate-400/20 bg-[#0b1220]/80 px-3 py-1.5 text-xs text-slate-200">
+              <Compass className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>Свободная езда</span>
+              <span aria-hidden="true" className="text-slate-500">·</span>
+              <span className="font-semibold text-sky-300 tabular-nums">
+                {hud.nearestLocationName}
+              </span>
+            </div>
+
+            <button
+              onClick={onOpenBase}
+              className="pointer-events-auto inline-flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-amber-400/40 bg-[#0b1220]/84 px-3 py-1.5 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500 hover:text-slate-950"
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              Гараж и тюнинг (B)
+            </button>
+          </div>
+
+          {/* Top-right: Clickable Minimap */}
+          {hud.hudMode === 'full' && (
+            <div className="hidden flex-col items-end gap-1.5 sm:flex">
+              <button
+                onClick={() => setMapOpen(true)}
+                className="pointer-events-auto cursor-pointer rounded-lg border border-slate-400/22 bg-[#0b1220]/84 p-1.5 transition-colors hover:border-amber-400/60"
+                title="Открыть большую карту (G)"
+              >
+                <TaigaMapSvg hud={hud} roads={roads} roadEvents={roadEvents} size={156} />
+              </button>
+              <div className="flex items-center gap-2 text-[11px] text-slate-300">
+                <span>{surfInfo.label}</span>
+                {hud.boggedFactor > 0.35 && (
+                  <span className="font-semibold text-amber-400">Вязнет</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Lower-center contextual prompts & road events */}
+        <div className="pointer-events-none fixed bottom-20 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5">
+          {hud.suggestLowerGraphics && (
+            <button
+              onClick={onSelectLowPreset}
+              className="pointer-events-auto cursor-pointer rounded-lg border border-sky-400/40 bg-[#0b1220]/90 px-3 py-1.5 text-xs text-sky-200 hover:bg-sky-900/60"
+            >
+              Низкий FPS ({hud.fps}) — нажми для режима «Низкая»
+            </button>
+          )}
+
+          {hud.stalled && (
+            <button
+              onClick={() => onAction('engine')}
+              className="pointer-events-auto flex cursor-pointer items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Заглох! Нажмите I для запуска
+            </button>
+          )}
+
+          {hud.activeEventLabel && (
+            <div className="rounded-md border border-sky-400/40 bg-[#0b1220]/88 px-3 py-1 text-[11px] font-semibold text-sky-200">
+              {hud.activeEventLabel}
+            </div>
+          )}
+
+          {hud.winchAnchorAvailable && !hud.winchActive && hud.speedKmh < 14 && (
+            <div className="rounded-md border border-amber-400/35 bg-[#0b1220]/84 px-2.5 py-1 text-[11px] font-medium text-amber-300">
+              Удерживайте F — лебёдка (наведите мышкой на дерево)
+            </div>
+          )}
+
+          {hud.winchActive && (
+            <div className="rounded-md border border-amber-400/50 bg-[#0b1220]/90 px-2.5 py-1 text-[11px] font-semibold text-amber-400 tabular-nums">
+              Лебёдка тянет · {hud.winchDistance.toFixed(1)} м
+            </div>
+          )}
+
+          {hud.toast && (
+            <div
+              className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold ${
+                hud.toast.tone === 'good'
+                  ? 'border-emerald-400/40 bg-[#0b1220]/90 text-emerald-300'
+                  : hud.toast.tone === 'bad'
+                  ? 'border-rose-400/40 bg-[#0b1220]/90 text-rose-300'
+                  : hud.toast.tone === 'warn'
+                  ? 'border-amber-400/40 bg-[#0b1220]/90 text-amber-300'
+                  : 'border-slate-400/30 bg-[#0b1220]/90 text-slate-100'
+              }`}
+            >
+              {hud.toast.text}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom row */}
+        <div className="flex items-end justify-between gap-3">
+          {/* Bottom-left quick vehicle switches */}
+          {hud.hudMode === 'full' ? (
+            <div className="pointer-events-auto hidden flex-col gap-1.5 sm:flex">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  onClick={() => onAction('low')}
+                  className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] font-bold ${
+                    hud.lowRange
+                      ? 'border-amber-400 bg-amber-500 text-slate-950'
+                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                  }`}
+                  title="Понижайка (H)"
+                >
+                  LOW
+                </button>
+                <button
+                  onClick={() => onAction('lock')}
+                  className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] font-bold ${
+                    hud.diffLock
+                      ? 'border-rose-400 bg-rose-600 text-white'
+                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                  }`}
+                  title="Блокировка дифференциала (X)"
+                >
+                  LOCK
+                </button>
+                <button
+                  onClick={() => onAction('chains')}
+                  className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] font-bold ${
+                    hud.chainsEquipped
+                      ? 'border-sky-400 bg-sky-500 text-slate-950'
+                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                  }`}
+                  title="Цепи на колёса (V)"
+                >
+                  ЦЕПИ
+                </button>
+                <button
+                  onClick={() => onAction('tires')}
+                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold tabular-nums ${
+                    hud.lowTirePressure
+                      ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                  }`}
+                  title="Давление в шинах (O)"
+                >
+                  <Gauge className="h-3 w-3" />
+                  {hud.lowTirePressure ? '1.1' : '2.2'}
+                </button>
+                <button
+                  onClick={() => onAction('heater')}
+                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${
+                    hud.heaterOn
+                      ? 'border-orange-400 bg-orange-500/25 text-orange-200'
+                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                  }`}
+                  title="Печка / обогрев стекла (U)"
+                >
+                  <Flame className="h-3 w-3" />
+                  ПЕЧКА
+                </button>
+                <button
+                  onClick={() => onAction('radio')}
+                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${
+                    hud.radioMode !== 'off'
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300 hover:text-white'
+                  }`}
+                  title="Автомагнитола (T)"
+                >
+                  <Radio className="h-3 w-3" />
+                  {RADIO_LABELS[hud.radioMode]}
+                </button>
+                <button
+                  onClick={() => onAction('lights')}
+                  className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${
+                    hud.lightMode > 0
+                      ? 'border-amber-300 bg-amber-500/25 text-amber-200'
+                      : 'border-slate-400/20 bg-[#0b1220]/80 text-slate-300'
+                  }`}
+                  title="Фары / люстра (L)"
+                >
+                  <Lightbulb className="h-3 w-3" />
+                  {hud.lightMode === 2 ? 'ДАЛ' : hud.lightMode === 1 ? 'БЛЖ' : 'ВЫКЛ'}
+                </button>
+                <button
+                  onClick={() => setMapOpen(true)}
+                  className="flex cursor-pointer items-center gap-1 rounded-md border border-slate-400/20 bg-[#0b1220]/80 px-2 py-1 text-[11px] font-bold text-slate-200 hover:border-amber-400/60"
+                  title="Карта и телепорт (G)"
+                >
+                  <MapIcon className="h-3 w-3" />
+                  G
+                </button>
+                {hud.jerrycans > 0 && (
+                  <button
+                    onClick={() => onAction('can')}
+                    className="flex cursor-pointer items-center gap-1 rounded-md border border-emerald-400/35 bg-[#0b1220]/80 px-2 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-900/40"
+                    title="Залить канистру (K)"
+                  >
+                    <Fuel className="h-3 w-3" />×{hud.jerrycans}
+                  </button>
+                )}
+              </div>
+
+              {minDmg < 96 && (
+                <div className="flex w-fit items-center gap-2 rounded-lg border border-slate-400/20 bg-[#0b1220]/80 px-2.5 py-1.5 text-[10px] tabular-nums">
+                  <span className={hud.damage.engine < 50 ? 'text-rose-400' : 'text-slate-300'}>
+                    ДВГ {Math.round(hud.damage.engine)}%
+                  </span>
+                  <span className={hud.damage.suspension < 50 ? 'text-rose-400' : 'text-slate-300'}>
+                    ПДВ {Math.round(hud.damage.suspension)}%
+                  </span>
+                  <span className={hud.damage.transmission < 50 ? 'text-rose-400' : 'text-slate-300'}>
+                    КПП {Math.round(hud.damage.transmission)}%
+                  </span>
+                  <span className={hud.damage.fuelTank < 50 ? 'text-rose-400' : 'text-slate-300'}>
+                    БАК {Math.round(hud.damage.fuelTank)}%
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div />
+          )}
+
+          {/* Mobile touch steering pads */}
+          <div className="pointer-events-auto flex items-center gap-2 sm:hidden">
+            <button
+              onPointerDown={() => onTouchChange({ steer: -1 })}
+              onPointerUp={() => onTouchChange({ steer: 0 })}
+              onPointerCancel={() => onTouchChange({ steer: 0 })}
+              className="flex h-12 w-12 items-center justify-center rounded-lg border border-slate-400/30 bg-[#0b1220]/82 text-lg font-bold text-white active:bg-amber-500 active:text-slate-950"
+            >
+              ◀
+            </button>
+            <button
+              onPointerDown={() => onTouchChange({ steer: 1 })}
+              onPointerUp={() => onTouchChange({ steer: 0 })}
+              onPointerCancel={() => onTouchChange({ steer: 0 })}
+              className="flex h-12 w-12 items-center justify-center rounded-lg border border-slate-400/30 bg-[#0b1220]/82 text-lg font-bold text-white active:bg-amber-500 active:text-slate-950"
+            >
+              ▶
+            </button>
+          </div>
+
+          {/* Bottom-right: Instrument Cluster */}
+          <div className="flex items-end gap-2">
+            <div className="pointer-events-auto flex items-center gap-1.5 sm:hidden">
+              <button
+                onPointerDown={() => onTouchChange({ brake: 1 })}
+                onPointerUp={() => onTouchChange({ brake: 0 })}
+                onPointerCancel={() => onTouchChange({ brake: 0 })}
+                className="flex h-12 w-11 items-center justify-center rounded-lg border border-rose-400/40 bg-[#0b1220]/82 text-xs font-bold text-rose-300 active:bg-rose-600 active:text-white"
+              >
+                Т
+              </button>
+              <button
+                onPointerDown={() => onTouchChange({ throttle: 1 })}
+                onPointerUp={() => onTouchChange({ throttle: 0 })}
+                onPointerCancel={() => onTouchChange({ throttle: 0 })}
+                className="flex h-12 w-12 items-center justify-center rounded-lg border border-amber-400/50 bg-[#0b1220]/82 text-xs font-bold text-amber-300 active:bg-amber-500 active:text-slate-950"
+              >
+                ГАЗ
+              </button>
+            </div>
+
+            <div className="min-w-[152px] rounded-xl border border-slate-400/22 bg-[#0b1220]/84 px-3.5 py-2.5 sm:min-w-[196px]">
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="font-display flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-3xl font-bold leading-none text-white sm:text-4xl">
+                    {hud.speedKmh}
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-400">км/ч</span>
+                </div>
+                <div className="font-display flex flex-col items-end tabular-nums">
+                  <span className="text-2xl font-bold leading-none text-amber-400">
+                    {gearLabel}
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    {hud.gearbox === 'auto' ? 'АКПП' : 'МКПП'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full transition-none"
+                  style={{
+                    width: `${rpmPct}%`,
+                    background: rpmPct > 86 ? '#ef4444' : rpmPct > 68 ? '#f59e0b' : '#38bdf8',
+                  }}
+                />
+              </div>
+
+              <div className="mt-1.5 flex items-center justify-between text-[11px] tabular-nums text-slate-300">
+                <span className={fuelPct < 20 ? 'font-bold text-amber-400' : ''}>
+                  Бак {hud.fuelL.toFixed(0)} л
+                </span>
+                {hud.turboBoost > 0.08 && (
+                  <span className="text-sky-400">+{hud.turboBoost.toFixed(1)} бар</span>
+                )}
+                <span className={hud.engineTempC > 105 ? 'text-rose-400' : ''}>
+                  {hud.engineTempC}°C
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {mapModal}
+    </>
+  );
+}

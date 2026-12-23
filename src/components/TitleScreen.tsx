@@ -1,0 +1,186 @@
+import { Car, Play, Settings, Wrench } from 'lucide-react';
+import { PRESET_LABELS, VEHICLE_SPECS } from '../game/constants';
+import type { GraphicsPresetId, VehicleId } from '../game/types';
+
+interface TitleScreenProps {
+  activeVehicle: VehicleId;
+  currentPreset: GraphicsPresetId;
+  isSoftwareGl: boolean;
+  onSelectPreset: (preset: Exclude<GraphicsPresetId, 'custom'>) => void;
+  onStart: () => void;
+  onOpenBase: () => void;
+  onOpenSettings: () => void;
+}
+
+const PRESET_LIST: Array<Exclude<GraphicsPresetId, 'custom'>> = [
+  'ultra-low',
+  'low',
+  'medium',
+  'high',
+  'ultra',
+];
+
+export function TitleScreen({
+  activeVehicle,
+  currentPreset,
+  isSoftwareGl,
+  onSelectPreset,
+  onStart,
+  onOpenBase,
+  onOpenSettings,
+}: TitleScreenProps) {
+  const spec = VEHICLE_SPECS[activeVehicle];
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-10">
+      {/* Subtle dark corner vignette scrim for legibility without blurring 3D scene */}
+      <div
+        className="pointer-events-none fixed inset-0"
+        style={{
+          background:
+            'linear-gradient(100deg, rgba(7,12,22,0.82) 0%, rgba(7,12,22,0.34) 46%, rgba(7,12,22,0.08) 100%)',
+        }}
+      />
+
+      {/* Top row */}
+      <div className="relative z-10 flex items-start justify-between">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tracking-wide text-slate-300">
+          <span>Свободная езда без миссий</span>
+          <span aria-hidden="true">·</span>
+          <span>Нива, Жигули, УАЗ-469 и Буханка</span>
+          <span aria-hidden="true">·</span>
+          <span className="text-emerald-400">Всё бесплатно</span>
+        </div>
+
+        <div className="pointer-events-auto flex items-center gap-3">
+          <button
+            onClick={onOpenSettings}
+            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-400/25 bg-[#0b1220]/85 text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
+            title="Настройки графики и физики"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Left-aligned clean Title lockup & actions leaving right/center 3D world open */}
+      <div className="relative z-10 flex max-w-lg flex-col gap-6">
+        <div>
+          <svg
+            viewBox="0 0 380 86"
+            className="mb-2 h-auto w-72 sm:w-88"
+            aria-label="Тайга Драйв"
+          >
+            <g fill="none" stroke="#f59e0b" strokeWidth="2.5" strokeLinejoin="round">
+              <path d="M12 62 L28 24 L44 62 Z" />
+              <path d="M28 24 L28 62" strokeWidth="1.8" />
+              <path d="M36 62 L54 32 L72 62 Z" stroke="#38bdf8" />
+              <line x1="6" y1="62" x2="78" y2="62" stroke="#f1f5f9" strokeWidth="2" />
+            </g>
+            <text
+              x="92"
+              y="43"
+              fill="#f8fafc"
+              fontFamily="Oxanium, sans-serif"
+              fontSize="36"
+              fontWeight="700"
+              letterSpacing="1.5"
+            >
+              ТАЙГА
+            </text>
+            <text
+              x="92"
+              y="72"
+              fill="#f59e0b"
+              fontFamily="Oxanium, sans-serif"
+              fontSize="26"
+              fontWeight="600"
+              letterSpacing="6"
+            >
+              ДРАЙВ
+            </text>
+          </svg>
+
+          <p className="mt-1 max-w-md text-sm leading-relaxed text-slate-300">
+            Большой живой мир зимней тайги: 4 советских машины, мост и перевал, обмерзание стекла с печкой, ретро-магнитола, живое зеркало в салоне, дым из труб и случайные события на дорогах.
+          </p>
+        </div>
+
+        <div className="pointer-events-auto flex flex-wrap items-center gap-3">
+          <button
+            onClick={onStart}
+            className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-amber-500 px-6 py-3 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-400"
+          >
+            <Play className="h-4 w-4 fill-current" />
+            Выехать в лес
+          </button>
+
+          <button
+            onClick={onOpenBase}
+            className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-400/30 bg-[#0b1220]/85 px-4 py-3 text-sm font-semibold text-slate-100 transition-colors hover:border-amber-400/60"
+          >
+            <Wrench className="h-4 w-4 text-amber-400" />
+            Гараж и тюнинг
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs text-slate-300">
+          <Car className="h-3.5 w-3.5 text-sky-400" />
+          <span className="font-semibold text-white">{spec.name}</span>
+          <span aria-hidden="true">·</span>
+          <span>{spec.subtitle}</span>
+        </div>
+
+        {/* Quick Graphics Preset selector */}
+        <div className="pointer-events-auto flex flex-col gap-2">
+          <div className="flex items-center gap-2 text-[11px] font-medium text-slate-400">
+            <span>Качество графики</span>
+            {isSoftwareGl && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-sky-400">Встроенный / программный WebGL</span>
+              </>
+            )}
+          </div>
+          <div className="inline-flex flex-wrap gap-1 rounded-lg border border-slate-400/20 bg-[#0b1220]/82 p-1">
+            {PRESET_LIST.map((p) => {
+              const active = currentPreset === p;
+              return (
+                <button
+                  key={p}
+                  onClick={() => onSelectPreset(p)}
+                  className={`cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {PRESET_LABELS[p]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom flat control hint line */}
+      <div className="relative z-10 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+        <span>WASD — руль и газ</span>
+        <span aria-hidden="true">·</span>
+        <span>G — карта</span>
+        <span aria-hidden="true">·</span>
+        <span>T — радио</span>
+        <span aria-hidden="true">·</span>
+        <span>U — печка</span>
+        <span aria-hidden="true">·</span>
+        <span>O — шины</span>
+        <span aria-hidden="true">·</span>
+        <span>F — лебёдка</span>
+        <span aria-hidden="true">·</span>
+        <span>C — салон</span>
+        <span aria-hidden="true">·</span>
+        <span>B — гараж</span>
+      </div>
+    </div>
+  );
+}

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { WheelSimState } from './physics';
 import type { ProceduralTextureSet } from './textures';
 import type { TrackMode, WeatherType } from './types';
-import type { TaigaWorldData } from './worldData';
+import type { WorldRuntime } from './worldRuntime';
 
 interface SprayParticle {
   active: boolean;
@@ -222,7 +222,7 @@ export class SnowEffectsSystem {
     wheels: WheelSimState[];
     weather: WeatherType;
     season?: 'winter' | 'thaw' | 'autumn';
-    world: TaigaWorldData;
+    world: WorldRuntime;
     exhaustWorld: THREE.Vector3;
     engineRunning: boolean;
     throttle: number;
@@ -478,6 +478,52 @@ export class SnowEffectsSystem {
     }
     void params.carHeading;
     void carPos;
+  }
+
+  public shiftOrigin(shiftX: number, shiftZ: number): void {
+    for (let i = 0; i < 4; i++) {
+      if (this.lastStampPos[i].x < 9000) {
+        this.lastStampPos[i].x -= shiftX;
+        this.lastStampPos[i].z -= shiftZ;
+      }
+    }
+    if (this.sprayPool.length > 0 && this.sprayGeo) {
+      const posAttr = this.sprayGeo.attributes.position as THREE.BufferAttribute;
+      const pa = posAttr.array as Float32Array;
+      for (let i = 0; i < this.sprayPool.length; i++) {
+        const p = this.sprayPool[i];
+        if (!p.active) continue;
+        p.x -= shiftX;
+        p.z -= shiftZ;
+        pa[i * 3] = p.x;
+        pa[i * 3 + 2] = p.z;
+      }
+      posAttr.needsUpdate = true;
+    }
+    if (this.decalPool && this.decalCount > 0) {
+      for (let i = 0; i < this.decalCount; i++) {
+        this.decalPool.getMatrixAt(i, this._mat4);
+        const e = this._mat4.elements;
+        // Пустые декали имеют нулевой масштаб и не требуют сдвига
+        if (e[0] === 0 && e[5] === 0 && e[10] === 0) continue;
+        e[12] -= shiftX;
+        e[14] -= shiftZ;
+        this.decalPool.setMatrixAt(i, this._mat4);
+      }
+      this.decalPool.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  public clearTracks(): void {
+    for (let i = 0; i < 4; i++) this.lastStampPos[i].set(9999, 0, 9999);
+    if (this.decalPool && this.decalCount > 0) {
+      this._mat4.makeScale(0, 0, 0);
+      for (let i = 0; i < this.decalCount; i++) {
+        this.decalPool.setMatrixAt(i, this._mat4);
+      }
+      this.decalPool.instanceMatrix.needsUpdate = true;
+      this.decalCursor = 0;
+    }
   }
 
   private disposeDynamic(): void {

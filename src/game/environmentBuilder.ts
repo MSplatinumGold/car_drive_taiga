@@ -74,26 +74,28 @@ function makeEnvMat(
   }
 ): THREE.Material {
   if (tier === 'lambert') {
-    return new THREE.MeshLambertMaterial({
+    const params: THREE.MeshLambertMaterialParameters = {
       color: opts.color ?? 0xffffff,
-      map: opts.map,
-      vertexColors: opts.vertexColors,
       emissive: opts.emissive ?? 0x000000,
       emissiveIntensity: opts.emissiveIntensity ?? 0,
-    });
+    };
+    if (opts.map !== undefined) params.map = opts.map;
+    if (opts.vertexColors !== undefined) params.vertexColors = opts.vertexColors;
+    return new THREE.MeshLambertMaterial(params);
   }
-  return new THREE.MeshStandardMaterial({
+  const params: THREE.MeshStandardMaterialParameters = {
     color: opts.color ?? 0xffffff,
-    map: opts.map,
-    normalMap: opts.normalMap,
-    roughnessMap: opts.roughnessMap,
     roughness: opts.roughness ?? 0.9,
     metalness: opts.metalness ?? 0.0,
     envMapIntensity: opts.envMapIntensity ?? 0.08,
-    vertexColors: opts.vertexColors,
     emissive: opts.emissive ?? 0x000000,
     emissiveIntensity: opts.emissiveIntensity ?? 0,
-  });
+  };
+  if (opts.map !== undefined) params.map = opts.map;
+  if (opts.normalMap !== undefined) params.normalMap = opts.normalMap;
+  if (opts.roughnessMap !== undefined) params.roughnessMap = opts.roughnessMap;
+  if (opts.vertexColors !== undefined) params.vertexColors = opts.vertexColors;
+  return new THREE.MeshStandardMaterial(params);
 }
 
 function safeMerge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {

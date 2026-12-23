@@ -2,6 +2,47 @@ import { useEffect, useState } from 'react';
 import { Bug, Check, RotateCcw, Trash2, X } from 'lucide-react';
 import { BETA_ONLY_ZHIGULI, VEHICLE_ORDER, VEHICLE_SPECS } from '../game/constants';
 import type { DebugSnapshot, VehicleId } from '../game/types';
+import { RUSSIA_CORRIDOR_MANIFEST, type WorldModeId } from '../game/worldSchema';
+
+const CORRIDOR_POI_IDS = new Set([
+  'poi_mid1_hotel',
+  'poi_mid1_village',
+  'poi_mid2_hotel',
+  'poi_mid2_view',
+  'poi_vl_port',
+]);
+
+const CORRIDOR_QUICK_TELEPORTS: Array<{
+  id: string;
+  label: string;
+  group: 'city' | 'bridge' | 'poi';
+  x: number;
+  z: number;
+}> = [
+  ...RUSSIA_CORRIDOR_MANIFEST.cities.map((c) => ({
+    id: `city_${c.id}`,
+    label: c.name,
+    group: 'city' as const,
+    x: c.spawnX,
+    z: c.spawnZ,
+  })),
+  ...RUSSIA_CORRIDOR_MANIFEST.bridges.map((b) => ({
+    id: `bridge_${b.id}`,
+    label: b.id === 'bridge_ob' ? 'Мост через Обь' : 'Вантовый мост',
+    group: 'bridge' as const,
+    x: Math.round(b.x - b.lengthM * 0.5 - 30),
+    z: b.z,
+  })),
+  ...RUSSIA_CORRIDOR_MANIFEST.pois
+    .filter((p) => CORRIDOR_POI_IDS.has(p.id))
+    .map((p) => ({
+      id: p.id,
+      label: p.name,
+      group: 'poi' as const,
+      x: Math.round(p.x + (p.parkingOffset?.x ?? 0)),
+      z: Math.round(p.z + (p.parkingOffset?.z ?? 0)),
+    })),
+];
 
 interface DebugPanelProps {
   open: boolean;
@@ -9,6 +50,7 @@ interface DebugPanelProps {
   getSnapshot: () => DebugSnapshot;
   onClearErrors: () => void;
   onSwitchVehicle: (id: VehicleId) => void;
+  onSwitchWorldMode: (mode: WorldModeId) => void;
   onTeleportCoords: (x: number, z: number) => void;
   onResetToSawmill: () => void;
 }
@@ -38,6 +80,7 @@ export function DebugPanel({
   getSnapshot,
   onClearErrors,
   onSwitchVehicle,
+  onSwitchWorldMode,
   onTeleportCoords,
   onResetToSawmill,
 }: DebugPanelProps) {
@@ -106,7 +149,21 @@ export function DebugPanel({
     const x = Number(tpX);
     const z = Number(tpZ);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    onTeleportCoords(Math.max(-1150, Math.min(1150, x)), Math.max(-1150, Math.min(1150, z)));
+    if (snap.worldMode === 'russia_corridor') {
+      onTeleportCoords(Math.max(-1400, Math.min(21400, x)), Math.max(-1800, Math.min(1800, z)));
+    } else {
+      onTeleportCoords(Math.max(-1150, Math.min(1150, x)), Math.max(-1150, Math.min(1150, z)));
+    }
+    setSnap(getSnapshot());
+  };
+
+  const handleQuickTeleport = (x: number, z: number) => {
+    if (snap.worldMode !== 'russia_corridor') {
+      onSwitchWorldMode('russia_corridor');
+    }
+    setTpX(String(x));
+    setTpZ(String(z));
+    onTeleportCoords(x, z);
     setSnap(getSnapshot());
   };
 
@@ -296,6 +353,46 @@ export function DebugPanel({
                   <span className="text-slate-400">Камни (всего)</span>
                   <span className="text-slate-200">{snap.rocksTotal}</span>
                 </div>
+                <div className="col-span-2 flex justify-between border-t border-slate-400/15 pt-1 mt-1">
+                  <span className="text-slate-400">Режим / биом</span>
+                  <span className="text-right text-amber-300">
+                    {snap.worldMode === 'russia_corridor' ? snap.biomeLabel : 'Тайга (полигон)'}
+                  </span>
+                </div>
+                {snap.worldMode === 'russia_corridor' && (
+                  <>
+                    <div className="col-span-2 flex justify-between">
+                      <span className="text-slate-400">Ближайший город</span>
+                      <span className="text-slate-200">{snap.nearestCity}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Чанки (акт/ср/дал)</span>
+                      <span className="text-sky-300">
+                        {snap.loadedChunks} ({snap.activeChunks}/{snap.midChunks}/{snap.farChunks})
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Очередь чанков</span>
+                      <span className="text-slate-200">{snap.queuedChunks}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Origin X/Z</span>
+                      <span className="text-slate-200">
+                        {Math.round(snap.originX)} / {Math.round(snap.originZ)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Сдвиги origin</span>
+                      <span className="text-emerald-300">{snap.originShifts}</span>
+                    </div>
+                    <div className="col-span-2 flex justify-between">
+                      <span className="text-slate-400">Мировые X / Z</span>
+                      <span className="text-white">
+                        {snap.worldX.toFixed(1)} / {snap.worldZ.toFixed(1)}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
@@ -399,10 +496,81 @@ export function DebugPanel({
               </div>
             </div>
 
+            {/* Переключение режима карты */}
+            <div className="rounded-lg border border-slate-400/15 bg-[#121c30] p-2.5">
+              <div className="mb-1.5 text-[10px] font-semibold text-slate-400 uppercase">
+                Режим карты
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => {
+                    onSwitchWorldMode('polygon_taiga');
+                    setSnap(getSnapshot());
+                  }}
+                  className={`cursor-pointer rounded-md border px-2 py-1.5 text-[11px] transition-colors ${
+                    snap.worldMode === 'polygon_taiga'
+                      ? 'border-amber-400 bg-amber-500/15 font-semibold text-white'
+                      : 'border-slate-400/20 bg-[#0b1220] text-slate-300 hover:border-slate-400/45'
+                  }`}
+                >
+                  Полигон (Тайга)
+                </button>
+                <button
+                  onClick={() => {
+                    onSwitchWorldMode('russia_corridor');
+                    setSnap(getSnapshot());
+                  }}
+                  className={`cursor-pointer rounded-md border px-2 py-1.5 text-[11px] transition-colors ${
+                    snap.worldMode === 'russia_corridor'
+                      ? 'border-amber-400 bg-amber-500/15 font-semibold text-white'
+                      : 'border-slate-400/20 bg-[#0b1220] text-slate-300 hover:border-slate-400/45'
+                  }`}
+                >
+                  Россия (бета)
+                </button>
+              </div>
+            </div>
+
+            {/* Быстрый телепорт по городам, мостам и POI коридора */}
+            <div className="rounded-lg border border-slate-400/15 bg-[#121c30] p-2.5">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[10px] font-semibold text-slate-400 uppercase">
+                  Города и точки (Россия)
+                </span>
+                {snap.worldMode !== 'russia_corridor' && (
+                  <span className="text-[10px] text-amber-400">включит коридор</span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 mb-1.5">
+                {CORRIDOR_QUICK_TELEPORTS.filter((t) => t.group === 'city').map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => handleQuickTeleport(t.x, t.z)}
+                    className="cursor-pointer rounded-md border border-amber-400/35 bg-amber-500/10 px-1.5 py-1.5 text-[10px] font-semibold text-amber-100 hover:border-amber-400 hover:bg-amber-500/20 truncate"
+                    title={`${t.label} (${t.x}, ${t.z})`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {CORRIDOR_QUICK_TELEPORTS.filter((t) => t.group !== 'city').map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => handleQuickTeleport(t.x, t.z)}
+                    className="cursor-pointer rounded-md border border-slate-400/20 bg-[#0b1220] px-2 py-1 text-left text-[10px] text-slate-200 hover:border-sky-400/60 truncate"
+                    title={`${t.label} (${t.x}, ${t.z})`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Телепорт по координатам */}
             <div className="rounded-lg border border-slate-400/15 bg-[#121c30] p-2.5">
               <div className="mb-1.5 text-[10px] font-semibold text-slate-400 uppercase">
-                Телепорт (X / Z)
+                {snap.worldMode === 'russia_corridor' ? 'Телепорт — мировые X / Z' : 'Телепорт (X / Z)'}
               </div>
               <div className="flex items-center gap-1.5">
                 <input

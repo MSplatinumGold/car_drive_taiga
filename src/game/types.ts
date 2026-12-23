@@ -1,3 +1,5 @@
+import type { WorldModeId } from './worldSchema';
+
 export type VehicleId = 'niva' | 'zhiguli' | 'buhanka' | 'uaz469' | 'zil131' | 'kamaz4310';
 
 export type SeasonType = 'winter' | 'thaw' | 'autumn';
@@ -151,6 +153,7 @@ export interface SaveState {
   dynamicTime: boolean;
   dynamicWeather: boolean;
   trailerAttached: boolean;
+  worldMode: WorldModeId;
 }
 
 export interface VehicleSpec {
@@ -254,6 +257,10 @@ export interface HudSnapshot {
   toast: { text: string; tone: 'info' | 'warn' | 'good' | 'bad' } | null;
   cargoSlotsOnRack: number;
   cargoSlotsTotal: number;
+  worldMode: WorldModeId;
+  worldX: number;
+  worldZ: number;
+  biomeLabel: string;
 }
 
 export interface TouchInputState {
@@ -314,5 +321,18 @@ export interface DebugSnapshot {
   isSoftwareGl: boolean;
   wheels: DebugWheelSnapshot[];
   errors: DebugErrorEntry[];
+  worldMode: WorldModeId;
+  worldX: number;
+  worldZ: number;
+  originX: number;
+  originZ: number;
+  originShifts: number;
+  loadedChunks: number;
+  activeChunks: number;
+  midChunks: number;
+  farChunks: number;
+  queuedChunks: number;
+  biomeLabel: string;
+  nearestCity: string;
 }
 

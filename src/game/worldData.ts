@@ -1,5 +1,7 @@
 import { WORLD_LOCATIONS } from './constants';
 import type { RoadEventData, RoadEventKind, SurfaceType } from './types';
+import type { WorldRuntime } from './worldRuntime';
+import type { WorldModeId } from './worldSchema';
 
 export const WORLD_SIZE = 2400;
 export const WORLD_HALF = WORLD_SIZE * 0.5;
@@ -219,7 +221,9 @@ function catmullRomPoints(control: Vec2[], samplesPerSeg: number): Vec2[] {
   return out;
 }
 
-export class TaigaWorldData {
+export class TaigaWorldData implements WorldRuntime {
+  public readonly mode: WorldModeId = 'polygon_taiga';
+  public readonly isCorridor = false;
   public readonly roadPolylines: Vec2[][];
   private readonly roadSegments: RoadSegment[] = [];
   private readonly roadCellSize = 48;
@@ -866,6 +870,22 @@ export class TaigaWorldData {
   public setActiveForestDensity(density: number): void {
     this.treeDensityLimit = Math.min(1, density);
     this.rockDensityLimit = Math.max(0.45, density);
+  }
+
+  public clampBounds(pos: { x: number; z: number }, vel: { x: number; z: number }): void {
+    const bound = WORLD_HALF - 28;
+    if (Math.abs(pos.x) > bound) {
+      pos.x = Math.sign(pos.x) * bound;
+      vel.x *= -0.25;
+    }
+    if (Math.abs(pos.z) > bound) {
+      pos.z = Math.sign(pos.z) * bound;
+      vel.z *= -0.25;
+    }
+  }
+
+  public getDefaultSpawn(): { x: number; z: number; headingRad: number } {
+    return { x: 0, z: 8, headingRad: 0 };
   }
 
   public addCollider(

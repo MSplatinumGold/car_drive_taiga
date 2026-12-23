@@ -1,0 +1,889 @@
+import type { RoadEventData, SeasonType, SurfaceType } from './types';
+import type { StaticCollider } from './worldData';
+import type { WorldRuntime } from './worldRuntime';
+import {
+  CHUNK_SIZE_M,
+  FLOATING_ORIGIN_THRESHOLD_M,
+  RUSSIA_CORRIDOR_MANIFEST,
+  sampleRegionBiomeAtX,
+  type CitySpec,
+  type FloatingOriginState,
+  type RegionBiomeId,
+  type RoadClass,
+  type WaterBodySpec,
+  type WorldManifest,
+  type WorldModeId,
+} from './worldSchema';
+
+interface Vec2 {
+  x: number;
+  z: number;
+}
+
+interface CorridorRoadSeg {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  dx: number;
+  dz: number;
+  lenSq: number;
+  ay: number;
+  by: number;
+  width: number;
+  shoulder: number;
+  surface: SurfaceType;
+  roadClass: RoadClass;
+}
+
+export interface CorridorWorldSample {
+  surface: SurfaceType;
+  snowDepth: number;
+  roadDist: number;
+  roadWidth: number;
+  isWater: boolean;
+  isBridge: boolean;
+  biome: RegionBiomeId;
+}
+
+export interface CorridorOriginStats {
+  originX: number;
+  originZ: number;
+  shiftCount: number;
+  biome: RegionBiomeId;
+  biomeLabel: string;
+  nearestCityName: string;
+  nearestCityDistM: number;
+}
+
+const BIOME_LABELS: Record<RegionBiomeId, string> = {
+  central_russia: 'Центр. Россия (поля и леса)',
+  siberia_taiga: 'Сибирь (тайга и Обь)',
+  far_east_coast: 'Дальний Восток (сопки и бухта)',
+};
+
+function hash2(ix: number, iz: number): number {
+  let n = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
+  n = (n ^ (n >>> 13)) | 0;
+  n = Math.imul(n, 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function smooth(t: number): number {
+  const c = t <= 0 ? 0 : t >= 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
+function valueNoise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = smooth(x - ix);
+  const fz = smooth(z - iz);
+  const a = hash2(ix, iz);
+  const b = hash2(ix + 1, iz);
+  const c = hash2(ix, iz + 1);
+  const d = hash2(ix + 1, iz + 1);
+  return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
+}
+
+function fbm(x: number, z: number, octaves: number): number {
+  let value = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    value += amp * (valueNoise2D(x * freq, z * freq) * 2 - 1);
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.02;
+  }
+  return value / norm;
+}
+
+function catmullRomPoints(control: Vec2[], samplesPerSeg: number): Vec2[] {
+  const out: Vec2[] = [];
+  for (let i = 0; i < control.length - 1; i++) {
+    const p0 = control[Math.max(0, i - 1)];
+    const p1 = control[i];
+    const p2 = control[i + 1];
+    const p3 = control[Math.min(control.length - 1, i + 2)];
+    for (let j = 0; j < samplesPerSeg; j++) {
+      const t = j / samplesPerSeg;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x =
+        0.5 *
+        (2 * p1.x +
+          (-p0.x + p2.x) * t +
+          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+      const z =
+        0.5 *
+        (2 * p1.z +
+          (-p0.z + p2.z) * t +
+          (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
+          (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3);
+      out.push({ x, z });
+    }
+  }
+  out.push(control[control.length - 1]);
+  return out;
+}
+
+// Процедурный мир-коридор (Москва -> Камень-на-Оби -> Владивосток, ~20.4 км).
+// Все публичные методы WorldRuntime принимают ЛОКАЛЬНЫЕ координаты относительно origin.
+// Внутренние расчёты ведутся в МИРОВЫХ координатах (world = local + origin).
+export class CorridorWorld implements WorldRuntime {
+  public readonly mode: WorldModeId = 'russia_corridor';
+  public readonly isCorridor = true;
+  public readonly manifest: WorldManifest;
+
+  public readonly origin: FloatingOriginState = {
+    originX: 0,
+    originZ: 0,
+    shiftCount: 0,
+    thresholdM: FLOATING_ORIGIN_THRESHOLD_M,
+  };
+
+  public readonly roadPolylinesWorld: Vec2[][] = [];
+  public readonly roadPolylines: Vec2[][] = [];
+  public readonly roadMeshDefs: Array<{
+    id: string;
+    roadClass: RoadClass;
+    surface: SurfaceType;
+    widthM: number;
+    shoulderM: number;
+    hasGuardrail: boolean;
+    hasStreetLamps: boolean;
+    hasPowerLine: boolean;
+    isRing: boolean;
+    nodes: Vec2[];
+  }> = [];
+  public readonly roadEvents: RoadEventData[] = [];
+  public readonly trees = { length: 0 };
+  public readonly rocks = { length: 0 };
+  public readonly colliders: StaticCollider[] = [];
+  public treeDensityLimit = 1;
+  public rockDensityLimit = 1;
+
+  public season: SeasonType = 'winter';
+
+  private readonly roadSegments: CorridorRoadSeg[] = [];
+  private readonly roadCellSize = 64;
+  private readonly roadGrid = new Map<string, number[]>();
+  private readonly colliderCellSize = 32;
+  private readonly colliderGrid = new Map<string, StaticCollider[]>();
+  private nextColliderId = 1;
+
+  // Предвычисленные sin/cos для водоёмов и мостов (убираем тригонометрию из горячего цикла)
+  private readonly waterMeta: Array<{
+    spec: WaterBodySpec;
+    cos: number;
+    sin: number;
+  }> = [];
+  private readonly bridgeMeta: Array<{
+    id: string;
+    x: number;
+    z: number;
+    cos: number;
+    sin: number;
+    halfL: number;
+    halfW: number;
+    deckY: number;
+    surface: SurfaceType;
+  }> = [];
+
+  private readonly _minX: number;
+  private readonly _maxX: number;
+  private readonly _halfZ: number;
+
+  constructor(manifest: WorldManifest = RUSSIA_CORRIDOR_MANIFEST) {
+    this.manifest = manifest;
+    this._minX = -1400;
+    this._maxX = 21400;
+    this._halfZ = manifest.corridorHalfWidthM + 600;
+
+    for (const wb of manifest.waterBodies) {
+      this.waterMeta.push({
+        spec: wb,
+        cos: Math.cos(-wb.rotY),
+        sin: Math.sin(-wb.rotY),
+      });
+    }
+
+    for (const br of manifest.bridges) {
+      // В worldSchema rotY = PI/2 означает ось моста вдоль +X (длина по локальной оси Z)
+      this.bridgeMeta.push({
+        id: br.id,
+        x: br.x,
+        z: br.z,
+        cos: Math.cos(-br.rotY),
+        sin: Math.sin(-br.rotY),
+        halfL: br.lengthM * 0.5,
+        halfW: br.widthM * 0.5,
+        deckY: br.deckY,
+        surface: br.surface,
+      });
+    }
+
+    // 1. Формируем сплайны основных трасс, съездов и кольцевой дороги Москвы
+    for (const road of manifest.roads) {
+      const pts = catmullRomPoints(road.nodes, 14);
+      this.roadPolylinesWorld.push(pts);
+      this.roadMeshDefs.push({
+        id: road.id,
+        roadClass: road.roadClass,
+        surface: road.surface,
+        widthM: road.widthM,
+        shoulderM: road.shoulderM,
+        hasGuardrail: road.hasGuardrail,
+        hasStreetLamps: road.hasStreetLamps,
+        hasPowerLine: road.hasPowerLine,
+        isRing: false,
+        nodes: pts,
+      });
+      this.registerRoadPolyline(pts, road.widthM, road.shoulderM, road.surface, road.roadClass);
+    }
+
+    for (const city of manifest.cities) {
+      if (city.hasRingRoad && city.ringRadiusM) {
+        const ringPts: Vec2[] = [];
+        const steps = 64;
+        for (let i = 0; i <= steps; i++) {
+          const a = (i / steps) * Math.PI * 2;
+          ringPts.push({
+            x: city.centerX + Math.cos(a) * city.ringRadiusM,
+            z: city.centerZ + Math.sin(a) * city.ringRadiusM,
+          });
+        }
+        this.roadPolylinesWorld.push(ringPts);
+        this.roadMeshDefs.push({
+          id: `${city.id}_ring`,
+          roadClass: 'highway_4lane',
+          surface: 'asphalt',
+          widthM: 14.0,
+          shoulderM: 2.2,
+          hasGuardrail: true,
+          hasStreetLamps: true,
+          hasPowerLine: false,
+          isRing: true,
+          nodes: ringPts,
+        });
+        this.registerRoadPolyline(ringPts, 14.0, 2.2, 'asphalt', 'highway_4lane');
+      }
+    }
+
+    // Локальные копии полилиний для совместимости со старой миникартой до шага 12
+    for (const poly of this.roadPolylinesWorld) {
+      this.roadPolylines.push(poly.map((p) => ({ x: p.x, z: p.z })));
+    }
+  }
+
+  private registerRoadPolyline(
+    poly: Vec2[],
+    width: number,
+    shoulder: number,
+    surface: SurfaceType,
+    roadClass: RoadClass
+  ): void {
+    const margin = width * 0.5 + shoulder + 34;
+    for (let i = 0; i < poly.length - 1; i++) {
+      const a = poly[i];
+      const b = poly[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq < 0.001) continue;
+      const ay = this.sampleRoadCenterElevation(a.x, a.z);
+      const by = this.sampleRoadCenterElevation(b.x, b.z);
+      const segIdx = this.roadSegments.length;
+      this.roadSegments.push({
+        ax: a.x,
+        az: a.z,
+        bx: b.x,
+        bz: b.z,
+        dx,
+        dz,
+        lenSq,
+        ay,
+        by,
+        width,
+        shoulder,
+        surface,
+        roadClass,
+      });
+
+      const minCx = Math.floor((Math.min(a.x, b.x) - margin) / this.roadCellSize);
+      const maxCx = Math.floor((Math.max(a.x, b.x) + margin) / this.roadCellSize);
+      const minCz = Math.floor((Math.min(a.z, b.z) - margin) / this.roadCellSize);
+      const maxCz = Math.floor((Math.max(a.z, b.z) + margin) / this.roadCellSize);
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          const key = `${cx}:${cz}`;
+          let bucket = this.roadGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.roadGrid.set(key, bucket);
+          }
+          bucket.push(segIdx);
+        }
+      }
+    }
+  }
+
+  public setSeason(season: SeasonType): void {
+    this.season = season;
+  }
+
+  public setActiveForestDensity(density: number): void {
+    this.treeDensityLimit = Math.min(1, density);
+    this.rockDensityLimit = Math.max(0.45, density);
+  }
+
+  public getBiomeLabel(biome: RegionBiomeId): string {
+    return BIOME_LABELS[biome];
+  }
+
+  public applyOriginShift(shiftX: number, shiftZ: number): void {
+    this.origin.originX += shiftX;
+    this.origin.originZ += shiftZ;
+    this.origin.shiftCount += 1;
+    this.syncLocalRoadPolylines();
+  }
+
+  public resetOriginForWorldPos(worldX: number, worldZ: number): { localX: number; localZ: number } {
+    const ox = Math.floor(worldX / CHUNK_SIZE_M) * CHUNK_SIZE_M;
+    const oz = Math.floor(worldZ / CHUNK_SIZE_M) * CHUNK_SIZE_M;
+    this.origin.originX = ox;
+    this.origin.originZ = oz;
+    this.syncLocalRoadPolylines();
+    return { localX: worldX - ox, localZ: worldZ - oz };
+  }
+
+  private syncLocalRoadPolylines(): void {
+    const ox = this.origin.originX;
+    const oz = this.origin.originZ;
+    for (let p = 0; p < this.roadPolylinesWorld.length; p++) {
+      const src = this.roadPolylinesWorld[p];
+      const dst = this.roadPolylines[p];
+      for (let i = 0; i < src.length; i++) {
+        dst[i].x = src[i].x - ox;
+        dst[i].z = src[i].z - oz;
+      }
+    }
+  }
+
+  public getDefaultSpawn(): { x: number; z: number; headingRad: number } {
+    // Выезд из Москвы по 4-полосной трассе М-Запад — Сибирь строго на восток (+X)
+    return {
+      x: 920 - this.origin.originX,
+      z: 0 - this.origin.originZ,
+      headingRad: Math.PI * 0.5,
+    };
+  }
+
+  public clampBounds(pos: { x: number; z: number }, vel: { x: number; z: number }): void {
+    const wx = pos.x + this.origin.originX;
+    const wz = pos.z + this.origin.originZ;
+    if (wx < this._minX) {
+      pos.x = this._minX - this.origin.originX;
+      if (vel.x < 0) vel.x *= -0.25;
+    } else if (wx > this._maxX) {
+      pos.x = this._maxX - this.origin.originX;
+      if (vel.x > 0) vel.x *= -0.25;
+    }
+    if (Math.abs(wz) > this._halfZ) {
+      pos.z = Math.sign(wz) * this._halfZ - this.origin.originZ;
+      vel.z *= -0.25;
+    }
+  }
+
+  // Вычисление макро-рельефа без мелкого шума, чтобы полотно трассы шло плавно без кочек
+  private sampleMacroElevation(wx: number, wz: number): number {
+    const blend1 = smooth((wx - 4500) / 1400);
+    const blend2 = smooth((wx - 14000) / 1600);
+
+    const central = fbm(wx * 0.00075, wz * 0.00075, 2) * 8.5 + 3.5;
+    const siberia = fbm(wx * 0.0009 + 11.4, wz * 0.0009 - 4.2, 3) * 18.0 + 7.5;
+    const farEast = fbm(wx * 0.0012 - 7.1, wz * 0.0012 + 3.8, 3) * 34.0 + 16.0;
+
+    let h = central * (1 - blend1) + siberia * blend1;
+    h = h * (1 - blend2) + farEast * blend2;
+
+    // Выравниваем площадки городов в макро-рельефе
+    for (let i = 0; i < this.manifest.cities.length; i++) {
+      const city = this.manifest.cities[i];
+      const d = Math.hypot(wx - city.centerX, wz - city.centerZ);
+      const outer = city.radiusM + 420;
+      if (d < outer) {
+        const t = d < city.radiusM * 0.72 ? 1 : 1 - smooth((d - city.radiusM * 0.72) / (outer - city.radiusM * 0.72));
+        h = h * (1 - t * 0.92) + city.baseElevationY * (t * 0.92);
+      }
+    }
+    return h;
+  }
+
+  private sampleRoadCenterElevation(wx: number, wz: number): number {
+    let h = this.sampleMacroElevation(wx, wz);
+
+    // Подтягиваем профиль дороги к отметке настила мостов на подходах
+    for (let i = 0; i < this.bridgeMeta.length; i++) {
+      const br = this.bridgeMeta[i];
+      const dx = wx - br.x;
+      const dz = wz - br.z;
+      const lx = dx * br.cos - dz * br.sin;
+      const lz = dx * br.sin + dz * br.cos;
+      const absLx = Math.abs(lx);
+      const absLz = Math.abs(lz);
+      if (absLx < br.halfW + 90 && absLz < br.halfL + 160) {
+        const tLen = 1 - smooth(Math.max(0, absLz - br.halfL) / 160);
+        const tSide = 1 - smooth(Math.max(0, absLx - (br.halfW + 14)) / 76);
+        const m = tLen * tSide;
+        h = h * (1 - m) + br.deckY * m;
+      }
+    }
+    return h;
+  }
+
+  private queryNearestRoad(wx: number, wz: number): {
+    dist: number;
+    roadY: number;
+    width: number;
+    shoulder: number;
+    surface: SurfaceType;
+    roadClass: RoadClass;
+  } | null {
+    const cx = Math.floor(wx / this.roadCellSize);
+    const cz = Math.floor(wz / this.roadCellSize);
+    const bucket = this.roadGrid.get(`${cx}:${cz}`);
+    if (!bucket) return null;
+
+    let bestDist = Infinity;
+    let bestSeg: CorridorRoadSeg | null = null;
+    let bestT = 0;
+
+    for (let i = 0; i < bucket.length; i++) {
+      const s = this.roadSegments[bucket[i]];
+      let t = ((wx - s.ax) * s.dx + (wz - s.az) * s.dz) / s.lenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const px = s.ax + s.dx * t;
+      const pz = s.az + s.dz * t;
+      const d = Math.hypot(wx - px, wz - pz);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSeg = s;
+        bestT = t;
+      }
+    }
+
+    if (!bestSeg) return null;
+    return {
+      dist: bestDist,
+      roadY: bestSeg.ay + (bestSeg.by - bestSeg.ay) * bestT,
+      width: bestSeg.width,
+      shoulder: bestSeg.shoulder,
+      surface: bestSeg.surface,
+      roadClass: bestSeg.roadClass,
+    };
+  }
+
+  private waterFactorWorld(wx: number, wz: number): { factor: number; levelY: number } {
+    let best = 0;
+    let levelY = 0;
+    for (let i = 0; i < this.waterMeta.length; i++) {
+      const wm = this.waterMeta[i];
+      const sp = wm.spec;
+      const dx = wx - sp.centerX;
+      const dz = wz - sp.centerZ;
+      const lx = (dx * wm.cos - dz * wm.sin) / sp.radiusX;
+      const lz = (dx * wm.sin + dz * wm.cos) / sp.radiusZ;
+      const d = Math.sqrt(lx * lx + lz * lz);
+      if (d >= 1.32) continue;
+      const f = d <= 0.86 ? 1 : 1 - smooth((d - 0.86) / 0.46);
+      if (f > best) {
+        best = f;
+        levelY = sp.levelY;
+      }
+    }
+    return { factor: best, levelY };
+  }
+
+  private findBridgeAtWorld(wx: number, wz: number): {
+    deckY: number;
+    blend: number;
+    surface: SurfaceType;
+    onDeck: boolean;
+  } | null {
+    for (let i = 0; i < this.bridgeMeta.length; i++) {
+      const br = this.bridgeMeta[i];
+      const dx = wx - br.x;
+      const dz = wz - br.z;
+      const lx = dx * br.cos - dz * br.sin;
+      const lz = dx * br.sin + dz * br.cos;
+      const absLx = Math.abs(lx);
+      const absLz = Math.abs(lz);
+      if (absLx < br.halfW + 14 && absLz < br.halfL + 42) {
+        const zBlend = 1 - smooth(Math.max(0, absLz - br.halfL) / 42);
+        const xBlend = 1 - smooth(Math.max(0, absLx - (br.halfW + 0.5)) / 13.5);
+        const onDeck = absLx <= br.halfW + 0.25 && absLz <= br.halfL + 1.5;
+        return {
+          deckY: br.deckY,
+          blend: zBlend * xBlend,
+          surface: br.surface,
+          onDeck,
+        };
+      }
+    }
+    return null;
+  }
+
+  public sampleWorldHeight(wx: number, wz: number): number {
+    let h = this.sampleMacroElevation(wx, wz);
+
+    // Детализация рельефа по биомам (поля сглажены, сопки Владивостока более выражены)
+    const blend1 = smooth((wx - 4500) / 1400);
+    const blend2 = smooth((wx - 14000) / 1600);
+    const detailAmp = 1.6 * (1 - blend1) + 4.4 * blend1 * (1 - blend2) + 8.5 * blend2;
+    h += fbm(wx * 0.0048 + 3.7, wz * 0.0048 - 2.1, 2) * detailAmp;
+    h += fbm(wx * 0.022 - 1.3, wz * 0.022 + 6.4, 2) * 0.35;
+
+    // Выравнивание городов (плоский центр, лёгкие сопки во Владивостоке)
+    for (let i = 0; i < this.manifest.cities.length; i++) {
+      const city = this.manifest.cities[i];
+      const d = Math.hypot(wx - city.centerX, wz - city.centerZ);
+      if (d < city.radiusM + 180) {
+        const mask =
+          d < city.radiusM * 0.78
+            ? 1
+            : 1 - smooth((d - city.radiusM * 0.78) / (city.radiusM * 0.22 + 180));
+        const cityRelief =
+          city.hilliness > 0.5 ? fbm(wx * 0.004, wz * 0.004, 2) * 6.5 * city.hilliness : 0;
+        const target = city.baseElevationY + cityRelief;
+        h = h * (1 - mask * 0.88) + target * (mask * 0.88);
+      }
+    }
+
+    // Выравнивание площадок придорожных POI (отели, АЗС, гаражи)
+    for (let i = 0; i < this.manifest.pois.length; i++) {
+      const poi = this.manifest.pois[i];
+      if (!poi.hasEnterablePad) continue;
+      const d = Math.hypot(wx - poi.x, wz - poi.z);
+      if (d < poi.radiusM + 26) {
+        const t = d < poi.radiusM ? 1 : 1 - smooth((d - poi.radiusM) / 26);
+        const padY = this.sampleRoadCenterElevation(poi.x, poi.z);
+        h = h * (1 - t * 0.92) + padY * (t * 0.92);
+      }
+    }
+
+    // Русла реки Обь и бухты Золотой Рог
+    const water = this.waterFactorWorld(wx, wz);
+    if (water.factor > 0) {
+      // Зимой по льду можно ехать по ровной поверхности levelY; в тёплые сезоны — мелкий брод
+      const targetWaterY = this.season === 'winter' ? water.levelY : water.levelY - 1.25;
+      h = h * (1 - water.factor) + targetWaterY * water.factor;
+    }
+
+    // Плавная врезка земляного полотна трассы (без ступенек и поперечных бугров)
+    const road = this.queryNearestRoad(wx, wz);
+    if (road) {
+      const half = road.width * 0.5 + road.shoulder;
+      const fadeOuter = half + 22;
+      if (road.dist < fadeOuter) {
+        const t = road.dist <= half ? 1 : 1 - smooth((road.dist - half) / 22);
+        const mask = water.factor > 0.5 ? t * (1 - water.factor) : t;
+        h = h * (1 - mask) + road.roadY * mask;
+      }
+    }
+
+    // Настил и подходы мостов через Обь и бухту (приоритет над водой!)
+    const bridge = this.findBridgeAtWorld(wx, wz);
+    if (bridge) {
+      h = h * (1 - bridge.blend) + bridge.deckY * bridge.blend;
+    }
+
+    return h;
+  }
+
+  public sampleWorldSurface(wx: number, wz: number): CorridorWorldSample {
+    const biome = sampleRegionBiomeAtX(wx);
+
+    const bridge = this.findBridgeAtWorld(wx, wz);
+    if (bridge && bridge.onDeck) {
+      return {
+        surface: bridge.surface,
+        snowDepth: this.season === 'winter' ? 0.03 : 0,
+        roadDist: 0,
+        roadWidth: 14,
+        isWater: false,
+        isBridge: true,
+        biome,
+      };
+    }
+
+    const road = this.queryNearestRoad(wx, wz);
+    if (road && road.dist <= road.width * 0.5 + 0.6) {
+      const winterSnowOnAsphalt =
+        road.surface === 'asphalt' && this.season === 'winter' ? 0.02 : 0;
+      return {
+        surface: road.surface,
+        snowDepth:
+          road.surface === 'packed_snow'
+            ? 0.2
+            : road.surface === 'gravel'
+            ? 0.06
+            : winterSnowOnAsphalt,
+        roadDist: road.dist,
+        roadWidth: road.width,
+        isWater: false,
+        isBridge: false,
+        biome,
+      };
+    }
+
+    if (road && road.dist <= road.width * 0.5 + road.shoulder) {
+      return {
+        surface: 'gravel',
+        snowDepth: this.season === 'winter' ? 0.14 : 0.02,
+        roadDist: road.dist,
+        roadWidth: road.width,
+        isWater: false,
+        isBridge: false,
+        biome,
+      };
+    }
+
+    // Площадки POI
+    for (let i = 0; i < this.manifest.pois.length; i++) {
+      const poi = this.manifest.pois[i];
+      if (!poi.hasEnterablePad) continue;
+      if (Math.hypot(wx - poi.x, wz - poi.z) < poi.radiusM) {
+        return {
+          surface: poi.kind === 'garage' || poi.kind === 'gas_station' ? 'asphalt' : 'gravel',
+          snowDepth: this.season === 'winter' ? 0.05 : 0,
+          roadDist: 0,
+          roadWidth: poi.radiusM * 2,
+          isWater: false,
+          isBridge: false,
+          biome,
+        };
+      }
+    }
+
+    // Реки/бухты
+    const water = this.waterFactorWorld(wx, wz);
+    if (water.factor > 0.66) {
+      return {
+        surface: this.season === 'winter' ? 'ice' : 'gravel',
+        snowDepth: this.season === 'winter' ? 0.05 : 0,
+        roadDist: 999,
+        roadWidth: 0,
+        isWater: true,
+        isBridge: false,
+        biome,
+      };
+    }
+
+    // Бездорожье зависит от биома и выбранного сезона
+    if (this.season === 'autumn') {
+      return {
+        surface: 'gravel',
+        snowDepth: 0,
+        roadDist: road ? road.dist : 999,
+        roadWidth: road ? road.width : 0,
+        isWater: false,
+        isBridge: false,
+        biome,
+      };
+    }
+
+    if (this.season === 'thaw') {
+      const snowPatch = biome === 'siberia_taiga' && valueNoise2D(wx * 0.015, wz * 0.015) > 0.45;
+      return {
+        surface: snowPatch ? 'packed_snow' : 'gravel',
+        snowDepth: snowPatch ? 0.25 : 0.06,
+        roadDist: road ? road.dist : 999,
+        roadWidth: road ? road.width : 0,
+        isWater: false,
+        isBridge: false,
+        biome,
+      };
+    }
+
+    const drift =
+      biome === 'siberia_taiga'
+        ? 0.6 + 0.4 * valueNoise2D(wx * 0.03, wz * 0.03)
+        : 0.4 + 0.4 * valueNoise2D(wx * 0.03 + 7, wz * 0.03 - 4);
+    return {
+      surface: 'deep_snow',
+      snowDepth: Math.min(1, drift),
+      roadDist: road ? road.dist : 999,
+      roadWidth: road ? road.width : 0,
+      isWater: false,
+      isBridge: false,
+      biome,
+    };
+  }
+
+  public sampleHeight(localX: number, localZ: number): number {
+    return this.sampleWorldHeight(localX + this.origin.originX, localZ + this.origin.originZ);
+  }
+
+  public sampleNormal(
+    localX: number,
+    localZ: number,
+    out: { x: number; y: number; z: number }
+  ): void {
+    const wx = localX + this.origin.originX;
+    const wz = localZ + this.origin.originZ;
+    const eps = 0.6;
+    const hl = this.sampleWorldHeight(wx - eps, wz);
+    const hr = this.sampleWorldHeight(wx + eps, wz);
+    const hd = this.sampleWorldHeight(wx, wz - eps);
+    const hu = this.sampleWorldHeight(wx, wz + eps);
+    const nx = hl - hr;
+    const ny = 2 * eps;
+    const nz = hd - hu;
+    const inv = 1 / Math.hypot(nx, ny, nz);
+    out.x = nx * inv;
+    out.y = ny * inv;
+    out.z = nz * inv;
+  }
+
+  public sampleSurface(
+    localX: number,
+    localZ: number
+  ): { surface: SurfaceType; snowDepth: number; roadDist: number } {
+    const s = this.sampleWorldSurface(localX + this.origin.originX, localZ + this.origin.originZ);
+    return {
+      surface: s.surface,
+      snowDepth: s.snowDepth,
+      roadDist: s.roadDist,
+    };
+  }
+
+  public addWorldCollider(
+    worldX: number,
+    worldZ: number,
+    radius: number,
+    height: number,
+    kind: StaticCollider['kind'],
+    canWinch = false
+  ): void {
+    const col: StaticCollider = {
+      id: this.nextColliderId++,
+      x: worldX,
+      z: worldZ,
+      radius,
+      height,
+      kind,
+      canWinch,
+    };
+    this.colliders.push(col);
+    const minCx = Math.floor((worldX - radius) / this.colliderCellSize);
+    const maxCx = Math.floor((worldX + radius) / this.colliderCellSize);
+    const minCz = Math.floor((worldZ - radius) / this.colliderCellSize);
+    const maxCz = Math.floor((worldZ + radius) / this.colliderCellSize);
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const key = `${cx}:${cz}`;
+        let bucket = this.colliderGrid.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.colliderGrid.set(key, bucket);
+        }
+        bucket.push(col);
+      }
+    }
+  }
+
+  public queryColliders(
+    localX: number,
+    localZ: number,
+    queryRadius: number,
+    out: StaticCollider[]
+  ): StaticCollider[] {
+    out.length = 0;
+    if (this.colliders.length === 0) return out;
+    const ox = this.origin.originX;
+    const oz = this.origin.originZ;
+    const wx = localX + ox;
+    const wz = localZ + oz;
+    const minCx = Math.floor((wx - queryRadius) / this.colliderCellSize);
+    const maxCx = Math.floor((wx + queryRadius) / this.colliderCellSize);
+    const minCz = Math.floor((wz - queryRadius) / this.colliderCellSize);
+    const maxCz = Math.floor((wz + queryRadius) / this.colliderCellSize);
+    const seen = new Set<number>();
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const bucket = this.colliderGrid.get(`${cx}:${cz}`);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const c = bucket[i];
+          if (seen.has(c.id)) continue;
+          seen.add(c.id);
+          // Возвращаем копию в локальных координатах относительно origin
+          out.push({
+            id: c.id,
+            x: c.x - ox,
+            z: c.z - oz,
+            radius: c.radius,
+            height: c.height,
+            kind: c.kind,
+            canWinch: c.canWinch,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  public getRoadDistWorld(wx: number, wz: number): { dist: number; width: number; shoulder: number } | null {
+    const r = this.queryNearestRoad(wx, wz);
+    if (!r) return null;
+    return { dist: r.dist, width: r.width, shoulder: r.shoulder };
+  }
+
+  public isInsideWaterWorld(wx: number, wz: number, margin = 0.25): boolean {
+    return this.waterFactorWorld(wx, wz).factor > margin;
+  }
+
+  public isOnBridgeWorld(wx: number, wz: number): boolean {
+    const br = this.findBridgeAtWorld(wx, wz);
+    return br !== null && br.onDeck;
+  }
+
+  public getRoadEventAt(_localX: number, _localZ: number): RoadEventData | null {
+    return null;
+  }
+
+  public getNearestCity(worldX: number, worldZ: number): { city: CitySpec; distM: number } {
+    let best = this.manifest.cities[0];
+    let bestD = Infinity;
+    for (let i = 0; i < this.manifest.cities.length; i++) {
+      const c = this.manifest.cities[i];
+      const d = Math.hypot(worldX - c.centerX, worldZ - c.centerZ);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    return { city: best, distM: bestD };
+  }
+
+  public getOriginStats(localX: number, localZ: number): CorridorOriginStats {
+    const wx = localX + this.origin.originX;
+    const wz = localZ + this.origin.originZ;
+    const biome = sampleRegionBiomeAtX(wx);
+    const nearest = this.getNearestCity(wx, wz);
+    return {
+      originX: this.origin.originX,
+      originZ: this.origin.originZ,
+      shiftCount: this.origin.shiftCount,
+      biome,
+      biomeLabel: BIOME_LABELS[biome],
+      nearestCityName: nearest.city.name,
+      nearestCityDistM: Math.round(nearest.distM),
+    };
+  }
+}

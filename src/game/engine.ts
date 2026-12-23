@@ -50,7 +50,13 @@ import type {
   VehicleId,
   WeatherType,
 } from './types';
+import { ChunkStreamer } from './chunkStreamer';
+import { CorridorCitiesSystem } from './corridorCities';
+import { CorridorPropsSystem } from './corridorProps';
+import { CorridorWorld } from './corridorWorld';
 import { TaigaWorldData } from './worldData';
+import type { WorldRuntime } from './worldRuntime';
+import { computeFloatingOriginShift, type WorldModeId } from './worldSchema';
 
 const FIXED_DT = 1 / 120;
 const CAMERA_ORDER: CameraMode[] = [
@@ -239,7 +245,12 @@ export class TaigaGameEngine {
   private headlightSpots: THREE.SpotLight[] = [];
   private fog: THREE.FogExp2;
 
-  private world: TaigaWorldData;
+  private taigaWorld: TaigaWorldData;
+  private corridorWorld: CorridorWorld | null = null;
+  private chunkStreamer: ChunkStreamer | null = null;
+  private corridorProps: CorridorPropsSystem | null = null;
+  private corridorCities: CorridorCitiesSystem | null = null;
+  private world: WorldRuntime;
   private textures: ProceduralTextureSet;
   private env: EnvironmentBundle;
   private snow: SnowEffectsSystem;
@@ -404,12 +415,15 @@ export class TaigaGameEngine {
     this.scene.add(this.sunLight.target);
 
     // Procedural world, textures, environment, snow, car, physics
-    this.world = new TaigaWorldData();
+    this.taigaWorld = new TaigaWorldData();
+    this.world = this.taigaWorld;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const effAniso = Math.min(maxAniso, this.save.graphics.anisotropy);
     this.textures = createProceduralTextures(this.save.graphics.textureSize, effAniso);
-    this.env = buildEnvironment(this.world, this.textures, this.save.graphics);
+    this.env = buildEnvironment(this.taigaWorld, this.textures, this.save.graphics);
     this.scene.add(this.env.group);
+    // Переносим купол неба в корень сцены, чтобы скрытие полигона в режиме коридора не гасило небо
+    this.scene.add(this.env.skyMesh);
 
     this.snow = new SnowEffectsSystem();
     this.snow.configure(
@@ -465,6 +479,9 @@ export class TaigaGameEngine {
 
     this.env.applySeason(this.save.season);
     this.env.updateLods(this.camera.position, this.save.graphics.drawDistance);
+    if (this.save.worldMode === 'russia_corridor') {
+      this.activateCorridorWorld(false);
+    }
     this.rebuildHeadlightSpots();
     this.applyGraphicsSizingAndComposer();
     this.applyAtmosphere();
@@ -691,6 +708,8 @@ export class TaigaGameEngine {
       this.lightMode = 2;
     }
     this.wipersOn = w === 'snow' || w === 'blizzard';
+    this.corridorProps?.applyTimeOfDay(this.save.timeOfDay);
+    this.corridorCities?.applyTimeOfDay(this.save.timeOfDay);
   }
 
   public applyGraphicsSettings(next: GraphicsSettings): void {
@@ -719,10 +738,13 @@ export class TaigaGameEngine {
     }
 
     if (needWorldRebuild) {
+      this.scene.remove(this.env.skyMesh);
       this.scene.remove(this.env.group);
       this.env.dispose();
-      this.env = buildEnvironment(this.world, this.textures, next);
+      this.env = buildEnvironment(this.taigaWorld, this.textures, next);
       this.scene.add(this.env.group);
+      this.scene.add(this.env.skyMesh);
+      this.env.group.visible = !this.world.isCorridor;
       this.env.applySeason(this.save.season);
       this.env.updateLods(this.camera.position, next.drawDistance);
 
@@ -740,6 +762,17 @@ export class TaigaGameEngine {
       this.env.terrainUniforms.uSparkle.value =
         this.save.season === 'winter' ? next.snowSparkle : this.save.season === 'thaw' ? next.snowSparkle * 0.25 : 0;
       this.env.updateLods(this.camera.position, next.drawDistance);
+    }
+
+    if (this.chunkStreamer && this.corridorWorld) {
+      this.chunkStreamer.updateGraphics(next);
+      this.corridorProps?.updateGraphics(next);
+      this.corridorCities?.updateGraphics(next);
+      if (this.world === this.corridorWorld) {
+        this.chunkStreamer.primeAround(this.physics.pos.x, this.physics.pos.z);
+        this.corridorProps?.update(this.physics.pos.x, this.physics.pos.z);
+        this.corridorCities?.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
+      }
     }
 
     if (needSnowRebuild) {
@@ -813,6 +846,14 @@ export class TaigaGameEngine {
   public setSeason(s: SeasonType): void {
     this.save.season = s;
     this.env.applySeason(s);
+    if (this.chunkStreamer) {
+      this.chunkStreamer.setSeason(s);
+      this.corridorProps?.applySeason(s);
+      this.corridorCities?.applySeason(s);
+      if (this.world.isCorridor) {
+        this.chunkStreamer.primeAround(this.physics.pos.x, this.physics.pos.z);
+      }
+    }
     if (s === 'autumn') {
       this.frostLevel = 0;
     } else if (s === 'thaw') {
@@ -820,6 +861,116 @@ export class TaigaGameEngine {
     }
     this.applyAtmosphere();
     this.showToast(`Сезон: ${SEASON_LABELS[s]}`, 'info');
+    this.persistAndNotify();
+  }
+
+  private ensureCorridorWorld(): {
+    cw: CorridorWorld;
+    cs: ChunkStreamer;
+    cp: CorridorPropsSystem;
+    cc: CorridorCitiesSystem;
+  } {
+    if (!this.corridorWorld) {
+      this.corridorWorld = new CorridorWorld();
+    }
+    if (!this.chunkStreamer) {
+      this.chunkStreamer = new ChunkStreamer(this.corridorWorld, this.save.graphics, this.save.season);
+      this.scene.add(this.chunkStreamer.group);
+    }
+    if (!this.corridorProps) {
+      this.corridorProps = new CorridorPropsSystem(
+        this.corridorWorld,
+        this.save.graphics,
+        this.save.season
+      );
+      this.corridorProps.applyTimeOfDay(this.save.timeOfDay);
+      this.scene.add(this.corridorProps.group);
+    }
+    if (!this.corridorCities) {
+      this.corridorCities = new CorridorCitiesSystem(this.corridorWorld, this.save.graphics);
+      this.corridorCities.applyTimeOfDay(this.save.timeOfDay);
+      this.corridorCities.applySeason(this.save.season);
+      this.scene.add(this.corridorCities.group);
+    }
+    return {
+      cw: this.corridorWorld,
+      cs: this.chunkStreamer,
+      cp: this.corridorProps,
+      cc: this.corridorCities,
+    };
+  }
+
+  private activateCorridorWorld(notify: boolean): void {
+    const { cw, cs, cp, cc } = this.ensureCorridorWorld();
+    cw.setSeason(this.save.season);
+    cw.resetOriginForWorldPos(920, 0);
+    this.world = cw;
+    this.physics.setWorld(cw);
+    this.env.group.visible = false;
+    cs.group.visible = true;
+    cp.group.visible = true;
+    cc.group.visible = true;
+    cs.setSeason(this.save.season);
+    cs.updateGraphics(this.save.graphics);
+    cp.applySeason(this.save.season);
+    cp.updateGraphics(this.save.graphics);
+    cc.applySeason(this.save.season);
+    cc.applyTimeOfDay(this.save.timeOfDay);
+    cc.updateGraphics(this.save.graphics);
+    const sp = cw.getDefaultSpawn();
+    this.physics.resetAt(sp.x, sp.z, sp.headingRad);
+    this.snow.clearTracks();
+    cs.syncPositions(cw.origin);
+    cs.primeAround(this.physics.pos.x, this.physics.pos.z);
+    cp.syncPositions(cw.origin);
+    cp.update(this.physics.pos.x, this.physics.pos.z);
+    cc.syncPositions(cw.origin);
+    cc.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
+    this.snapCameraNearCar();
+    if (notify) {
+      this.showToast('Карта: Россия (Москва — Владивосток, бета)', 'good');
+    }
+  }
+
+  private activatePolygonWorld(notify: boolean): void {
+    this.world = this.taigaWorld;
+    this.physics.setWorld(this.taigaWorld);
+    this.env.group.visible = true;
+    if (this.chunkStreamer) {
+      this.chunkStreamer.group.visible = false;
+    }
+    if (this.corridorProps) {
+      this.corridorProps.group.visible = false;
+    }
+    if (this.corridorCities) {
+      this.corridorCities.group.visible = false;
+    }
+    const sp = this.taigaWorld.getDefaultSpawn();
+    this.physics.resetAt(sp.x, sp.z, sp.headingRad);
+    this.snow.clearTracks();
+    this.snapCameraNearCar();
+    if (notify) {
+      this.showToast('Карта: Полигон (Тайга)', 'info');
+    }
+  }
+
+  private snapCameraNearCar(): void {
+    this._renderPos.copy(this.physics.pos);
+    this._renderQuat.copy(this.physics.quat);
+    this._fwd.set(0, 0, 1).applyQuaternion(this.physics.quat);
+    this.camPos.copy(this.physics.pos).addScaledVector(this._fwd, -8).add(new THREE.Vector3(0, 3.2, 0));
+    this.camTarget.copy(this.physics.pos).add(new THREE.Vector3(0, 1.0, 0));
+  }
+
+  public setWorldMode(mode: WorldModeId): void {
+    if (this.save.worldMode === mode) return;
+    this.save.worldMode = mode;
+    if (mode === 'russia_corridor') {
+      this.activateCorridorWorld(true);
+    } else {
+      this.activatePolygonWorld(true);
+    }
+    this.audio.playClick(true);
     this.persistAndNotify();
   }
 
@@ -984,6 +1135,23 @@ export class TaigaGameEngine {
   }
 
   public towToSawmill(): void {
+    if (this.corridorWorld && this.world === this.corridorWorld) {
+      this.corridorWorld.resetOriginForWorldPos(920, 0);
+      const sp = this.corridorWorld.getDefaultSpawn();
+      this.physics.resetAt(sp.x, sp.z, sp.headingRad);
+      this.snow.clearTracks();
+      this.chunkStreamer?.syncPositions(this.corridorWorld.origin);
+      this.chunkStreamer?.primeAround(this.physics.pos.x, this.physics.pos.z);
+      this.corridorProps?.syncPositions(this.corridorWorld.origin);
+      this.corridorProps?.update(this.physics.pos.x, this.physics.pos.z);
+      this.corridorCities?.syncPositions(this.corridorWorld.origin);
+      this.corridorCities?.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
+      this.snapCameraNearCar();
+      this.audio.playClick(false);
+      this.showToast('Возврат на выезд из Москвы', 'info');
+      this.persistAndNotify();
+      return;
+    }
     this.physics.resetAt(0, 7, 0);
     this.audio.playClick(false);
     this.showToast('Эвакуация на лесопилку (бесплатно)', 'info');
@@ -991,6 +1159,10 @@ export class TaigaGameEngine {
   }
 
   public teleportToLocation(id: LocationId): void {
+    if (this.world.isCorridor) {
+      this.showToast('В режиме «Россия» используйте телепорт в F3', 'info');
+      return;
+    }
     const loc = getLocationById(id);
     this.physics.resetAt(loc.x, loc.z + (id === 'sawmill' ? 7 : 6), 0);
     this.audio.playClick(true);
@@ -1000,6 +1172,23 @@ export class TaigaGameEngine {
   }
 
   public teleportToCoords(x: number, z: number): void {
+    if (this.corridorWorld && this.world === this.corridorWorld) {
+      const local = this.corridorWorld.resetOriginForWorldPos(x, z);
+      this.physics.resetAt(local.localX, local.localZ, Math.PI * 0.5);
+      this.snow.clearTracks();
+      this.chunkStreamer?.syncPositions(this.corridorWorld.origin);
+      this.chunkStreamer?.primeAround(this.physics.pos.x, this.physics.pos.z);
+      this.corridorProps?.syncPositions(this.corridorWorld.origin);
+      this.corridorProps?.update(this.physics.pos.x, this.physics.pos.z);
+      this.corridorCities?.syncPositions(this.corridorWorld.origin);
+      this.corridorCities?.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
+      this.snapCameraNearCar();
+      this.audio.playClick(true);
+      this.showToast(`Телепорт (мир): ${Math.round(x)}, ${Math.round(z)}`, 'info');
+      this.phase = 'playing';
+      this.emitHud();
+      return;
+    }
     this.physics.resetAt(x, z, 0);
     this.audio.playClick(true);
     this.showToast(`Телепорт: ${Math.round(x)}, ${Math.round(z)}`, 'info');
@@ -1031,7 +1220,10 @@ export class TaigaGameEngine {
       forestDensity: this.save.graphics.forestDensity,
       treeDensityLimit: this.world.treeDensityLimit,
       rockDensityLimit: this.world.rockDensityLimit,
-      treesTotal: this.world.trees.length,
+      treesTotal:
+        this.world.isCorridor && this.corridorProps
+          ? this.corridorProps.getTreeCount()
+          : this.world.trees.length,
       rocksTotal: this.world.rocks.length,
       collidersTotal: this.world.colliders.length,
       vehicleId: this.save.activeVehicle,
@@ -1056,6 +1248,50 @@ export class TaigaGameEngine {
         snowDepth: w.snowDepth,
       })),
       errors: this.debugErrors,
+      worldMode: this.world.mode,
+      worldX:
+        this.corridorWorld && this.world === this.corridorWorld
+          ? this.physics.pos.x + this.corridorWorld.origin.originX
+          : this.physics.pos.x,
+      worldZ:
+        this.corridorWorld && this.world === this.corridorWorld
+          ? this.physics.pos.z + this.corridorWorld.origin.originZ
+          : this.physics.pos.z,
+      originX:
+        this.corridorWorld && this.world === this.corridorWorld
+          ? this.corridorWorld.origin.originX
+          : 0,
+      originZ:
+        this.corridorWorld && this.world === this.corridorWorld
+          ? this.corridorWorld.origin.originZ
+          : 0,
+      originShifts:
+        this.corridorWorld && this.world === this.corridorWorld
+          ? this.corridorWorld.origin.shiftCount
+          : 0,
+      ...(this.corridorWorld && this.world === this.corridorWorld && this.chunkStreamer
+        ? (() => {
+            const st = this.chunkStreamer.getStats();
+            const os = this.corridorWorld.getOriginStats(this.physics.pos.x, this.physics.pos.z);
+            return {
+              loadedChunks: st.loadedChunks,
+              activeChunks: st.activeChunks,
+              midChunks: st.midChunks,
+              farChunks: st.farChunks,
+              queuedChunks: st.queuedBuilds,
+              biomeLabel: os.biomeLabel,
+              nearestCity: `${os.nearestCityName} (${os.nearestCityDistM} м)`,
+            };
+          })()
+        : {
+            loadedChunks: 0,
+            activeChunks: 0,
+            midChunks: 0,
+            farChunks: 0,
+            queuedChunks: 0,
+            biomeLabel: 'Тайга (полигон)',
+            nearestCity: 'Лесопилка',
+          }),
     };
   }
 
@@ -1517,6 +1753,26 @@ export class TaigaGameEngine {
       this.physics.rpm = this.physics.spec.idleRpm + Math.sin(this.totalTimeSec * 2.2) * 28;
     }
 
+    // Проверка сдвига floating origin и потоковая подгрузка чанков в режиме коридора
+    if (this.corridorWorld && this.world === this.corridorWorld) {
+      const shift = computeFloatingOriginShift(this.physics.pos.x, this.physics.pos.z);
+      if (shift) {
+        this.corridorWorld.applyOriginShift(shift.shiftX, shift.shiftZ);
+        this.physics.shiftOrigin(shift.shiftX, shift.shiftZ);
+        this.snow.shiftOrigin(shift.shiftX, shift.shiftZ);
+        this.camPos.x -= shift.shiftX;
+        this.camPos.z -= shift.shiftZ;
+        this.camTarget.x -= shift.shiftX;
+        this.camTarget.z -= shift.shiftZ;
+        this.chunkStreamer?.syncPositions(this.corridorWorld.origin);
+        this.corridorProps?.syncPositions(this.corridorWorld.origin);
+        this.corridorCities?.syncPositions(this.corridorWorld.origin);
+      }
+      this.chunkStreamer?.update(this.physics.pos.x, this.physics.pos.z, 2);
+      this.corridorProps?.update(this.physics.pos.x, this.physics.pos.z);
+      this.corridorCities?.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
+    }
+
     // Interpolate physics state cleanly to exact render frame time (ZERO discrete step jitter!)
     const alpha = this.phase === 'playing' ? THREE.MathUtils.clamp(this.accumulator / FIXED_DT, 0, 1) : 1;
     this._renderPos.lerpVectors(this.physics.prevPos, this.physics.pos, alpha);
@@ -1740,7 +1996,9 @@ export class TaigaGameEngine {
     this.lodUpdateTimer += dt;
     if (this.lodUpdateTimer >= 0.12) {
       this.lodUpdateTimer = 0;
-      this.env.updateLods(this.camera.position, this.save.graphics.drawDistance);
+      if (!this.world.isCorridor) {
+        this.env.updateLods(this.camera.position, this.save.graphics.drawDistance);
+      }
     }
 
     // Sky dome tracks camera position so horizon is infinite
@@ -1977,15 +2235,31 @@ export class TaigaGameEngine {
 
     const attached = this.physics.rackCargo.filter((c) => c.attached).length;
 
-    // Find nearest named taiga landmark for free-roam HUD readout
-    let nearestLoc = WORLD_LOCATIONS[0];
-    let nearestDist = Infinity;
-    for (const loc of WORLD_LOCATIONS) {
-      const ld = Math.hypot(loc.x - this.physics.pos.x, loc.z - this.physics.pos.z);
-      if (ld < nearestDist) {
-        nearestDist = ld;
-        nearestLoc = loc;
+    const isCorridor = this.corridorWorld && this.world === this.corridorWorld;
+    const worldX = isCorridor
+      ? this.physics.pos.x + this.corridorWorld!.origin.originX
+      : this.physics.pos.x;
+    const worldZ = isCorridor
+      ? this.physics.pos.z + this.corridorWorld!.origin.originZ
+      : this.physics.pos.z;
+
+    let nearestLabel = '';
+    let biomeLabel = 'Тайга (полигон)';
+    if (isCorridor && this.corridorWorld) {
+      const os = this.corridorWorld.getOriginStats(this.physics.pos.x, this.physics.pos.z);
+      biomeLabel = os.biomeLabel;
+      nearestLabel = `${os.nearestCityName} · ${os.nearestCityDistM >= 1000 ? `${(os.nearestCityDistM / 1000).toFixed(1)} км` : `${os.nearestCityDistM} м`}`;
+    } else {
+      let nearestLoc = WORLD_LOCATIONS[0];
+      let nearestDist = Infinity;
+      for (const loc of WORLD_LOCATIONS) {
+        const ld = Math.hypot(loc.x - this.physics.pos.x, loc.z - this.physics.pos.z);
+        if (ld < nearestDist) {
+          nearestDist = ld;
+          nearestLoc = loc;
+        }
       }
+      nearestLabel = `${nearestLoc.shortName} · ${Math.round(nearestDist)} м`;
     }
 
     const snap: HudSnapshot = {
@@ -2016,7 +2290,7 @@ export class TaigaGameEngine {
       frostEnabled: this.isCabinFrostEnabled(),
       radioMode: this.radioMode,
       activeEventLabel: this.physics.activeEventLabel,
-      nearestLocationName: `${nearestLoc.shortName} · ${Math.round(nearestDist)} м`,
+      nearestLocationName: nearestLabel,
       lightMode: this.lightMode,
       hasLightbar: owned.upgrades.lightbar,
       wipersOn: this.isCabinFrostEnabled() && this.wipersOn,
@@ -2051,6 +2325,10 @@ export class TaigaGameEngine {
       toast: this.toast ? { text: this.toast.text, tone: this.toast.tone } : null,
       cargoSlotsOnRack: attached,
       cargoSlotsTotal: this.physics.rackCargo.length,
+      worldMode: this.world.mode,
+      worldX,
+      worldZ,
+      biomeLabel,
     };
     this.callbacks.onHudUpdate(snap);
   }
@@ -2075,7 +2353,23 @@ export class TaigaGameEngine {
     this.audio.dispose();
     this.carRig.dispose();
     this.trailerRig.dispose();
+    this.scene.remove(this.env.skyMesh);
     this.env.dispose();
+    if (this.chunkStreamer) {
+      this.scene.remove(this.chunkStreamer.group);
+      this.chunkStreamer.dispose();
+      this.chunkStreamer = null;
+    }
+    if (this.corridorProps) {
+      this.scene.remove(this.corridorProps.group);
+      this.corridorProps.dispose();
+      this.corridorProps = null;
+    }
+    if (this.corridorCities) {
+      this.scene.remove(this.corridorCities.group);
+      this.corridorCities.dispose();
+      this.corridorCities = null;
+    }
     this.snow.dispose();
     this.textures.dispose();
     this.pmremTex?.dispose();

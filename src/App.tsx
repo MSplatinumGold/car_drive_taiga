@@ -54,8 +54,10 @@ export default function App() {
           {hud.phase === 'title' && (
             <TitleScreen
               activeVehicle={save.activeVehicle}
+              worldMode={save.worldMode}
               currentPreset={save.graphics.preset}
               isSoftwareGl={hud.isSoftwareGl}
+              onSelectWorldMode={(m) => engine.setWorldMode(m)}
               onSelectPreset={(p) => engine.setPreset(p)}
               onStart={() => engine.startGame()}
               onOpenBase={() => engine.setPhase('base')}
@@ -79,6 +81,7 @@ export default function App() {
               onCycleHud={() => engine.cycleHudMode()}
               onToggleMute={() => engine.toggleMute()}
               onTeleport={(locId) => engine.teleportToLocation(locId)}
+              onTeleportCoords={(x, z) => engine.teleportToCoords(x, z)}
               onAction={(a) => engine.triggerAction(a)}
               onSelectLowPreset={() => engine.setPreset('low')}
               onTouchChange={(partial) => engine.setTouchInput(partial)}
@@ -127,6 +130,7 @@ export default function App() {
             getSnapshot={() => engine.getDebugSnapshot()}
             onClearErrors={() => engine.clearDebugErrors()}
             onSwitchVehicle={(id) => engine.switchVehicle(id)}
+            onSwitchWorldMode={(m) => engine.setWorldMode(m)}
             onTeleportCoords={(x, z) => engine.teleportToCoords(x, z)}
             onResetToSawmill={() => engine.towToSawmill()}
           />

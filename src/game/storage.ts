@@ -1,5 +1,6 @@
 import { BETA_ONLY_ZHIGULI, createDefaultSave, GRAPHICS_PRESETS } from './constants';
 import type { GraphicsPresetId, SaveState, VehicleId } from './types';
+import { DEFAULT_WORLD_MODE } from './worldSchema';
 
 const STORAGE_KEY = 'taiga_drive_save_v2';
 
@@ -136,6 +137,10 @@ export function loadSaveState(
       dynamicTime: parsed.dynamicTime === true,
       dynamicWeather: parsed.dynamicWeather === true,
       trailerAttached: parsed.trailerAttached === true,
+      worldMode:
+        parsed.worldMode === 'russia_corridor' || parsed.worldMode === 'polygon_taiga'
+          ? parsed.worldMode
+          : DEFAULT_WORLD_MODE,
     };
   } catch {
     return fallback;

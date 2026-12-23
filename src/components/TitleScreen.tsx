@@ -7,11 +7,14 @@ import {
   toggleFullscreen,
 } from '../game/fullscreen';
 import type { GraphicsPresetId, VehicleId } from '../game/types';
+import type { WorldModeId } from '../game/worldSchema';
 
 interface TitleScreenProps {
   activeVehicle: VehicleId;
+  worldMode: WorldModeId;
   currentPreset: GraphicsPresetId;
   isSoftwareGl: boolean;
+  onSelectWorldMode: (mode: WorldModeId) => void;
   onSelectPreset: (preset: Exclude<GraphicsPresetId, 'custom'>) => void;
   onStart: () => void;
   onOpenBase: () => void;
@@ -28,8 +31,10 @@ const PRESET_LIST: Array<Exclude<GraphicsPresetId, 'custom'>> = [
 
 export function TitleScreen({
   activeVehicle,
+  worldMode,
   currentPreset,
   isSoftwareGl,
+  onSelectWorldMode,
   onSelectPreset,
   onStart,
   onOpenBase,
@@ -184,6 +189,33 @@ export function TitleScreen({
           <span className="font-semibold text-white">{spec.name}</span>
           <span aria-hidden="true">·</span>
           <span>{spec.subtitle}</span>
+        </div>
+
+        {/* World mode selector */}
+        <div className="pointer-events-auto flex flex-col gap-1.5">
+          <div className="text-[11px] font-medium text-slate-400">Карта</div>
+          <div className="inline-flex w-fit flex-wrap gap-1 rounded-lg border border-slate-400/20 bg-[#0b1220]/82 p-1">
+            <button
+              onClick={() => onSelectWorldMode('polygon_taiga')}
+              className={`cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                worldMode === 'polygon_taiga'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Полигон (Тайга)
+            </button>
+            <button
+              onClick={() => onSelectWorldMode('russia_corridor')}
+              className={`cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                worldMode === 'russia_corridor'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Россия · Москва — Владивосток (бета)
+            </button>
+          </div>
         </div>
 
         {/* Quick Graphics Preset selector */}

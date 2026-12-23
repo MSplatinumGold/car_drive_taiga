@@ -12,6 +12,7 @@ import type {
   VehicleSpec,
   WorldLocation,
 } from './types';
+import { DEFAULT_WORLD_MODE } from './worldSchema';
 
 export const GRAPHICS_PRESETS: Record<
   Exclude<GraphicsPresetId, 'custom'>,
@@ -730,5 +731,6 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
     dynamicTime: false,
     dynamicWeather: false,
     trailerAttached: false,
+    worldMode: DEFAULT_WORLD_MODE,
   };
 }

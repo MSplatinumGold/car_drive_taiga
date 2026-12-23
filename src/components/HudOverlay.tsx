@@ -40,6 +40,7 @@ import {
   POND_RZ,
   WORLD_HALF,
 } from '../game/worldData';
+import { RUSSIA_CORRIDOR_MANIFEST } from '../game/worldSchema';
 
 interface HudOverlayProps {
   hud: HudSnapshot;
@@ -56,6 +57,7 @@ interface HudOverlayProps {
   onCycleHud: () => void;
   onToggleMute: () => void;
   onTeleport: (locId: LocationId) => void;
+  onTeleportCoords: (x: number, z: number) => void;
   onAction: (
     action:
       | 'engine'
@@ -358,6 +360,7 @@ export function HudOverlay({
   onCycleHud,
   onToggleMute,
   onTeleport,
+  onTeleportCoords,
   onAction,
   onSelectLowPreset,
   onTouchChange,
@@ -522,38 +525,103 @@ export function HudOverlay({
           </div>
 
           <div className="flex w-full flex-col gap-2">
-            <div className="text-xs font-semibold text-slate-300">Локации</div>
-            {WORLD_LOCATIONS.map((loc) => {
-              const dist = Math.round(Math.hypot(loc.x - hud.x, loc.z - hud.z));
-              return (
-                <button
-                  key={loc.id}
-                  onClick={() => {
-                    onTeleport(loc.id);
-                    setMapOpen(false);
-                  }}
-                  className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-400/15 bg-[#131d31] px-3 py-2 text-left text-xs transition-colors hover:border-amber-400/60"
-                >
-                  <div>
-                    <div className="font-semibold text-white">{loc.name}</div>
-                    <div className="text-[10px] text-slate-400">{loc.description}</div>
-                  </div>
-                  <span className="ml-2 shrink-0 font-semibold text-amber-400 tabular-nums">
-                    {dist} м
-                  </span>
-                </button>
-              );
-            })}
+            {hud.worldMode === 'russia_corridor' ? (
+              <>
+                <div className="text-xs font-semibold text-slate-300">
+                  Города и мосты (коридор)
+                </div>
+                {RUSSIA_CORRIDOR_MANIFEST.cities.map((city) => {
+                  const distM = Math.round(
+                    Math.hypot(city.centerX - hud.worldX, city.centerZ - hud.worldZ)
+                  );
+                  const distLabel =
+                    distM >= 1000 ? `${(distM / 1000).toFixed(1)} км` : `${distM} м`;
+                  return (
+                    <button
+                      key={city.id}
+                      onClick={() => {
+                        onTeleportCoords(city.spawnX, city.spawnZ);
+                        setMapOpen(false);
+                      }}
+                      className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-400/15 bg-[#131d31] px-3 py-2 text-left text-xs transition-colors hover:border-amber-400/60"
+                    >
+                      <div>
+                        <div className="font-semibold text-white">{city.name}</div>
+                        <div className="text-[10px] text-slate-400">{city.subtitle}</div>
+                      </div>
+                      <span className="ml-2 shrink-0 font-semibold text-amber-400 tabular-nums">
+                        {distLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+                {RUSSIA_CORRIDOR_MANIFEST.bridges.map((br) => {
+                  const distM = Math.round(
+                    Math.hypot(br.x - hud.worldX, br.z - hud.worldZ)
+                  );
+                  const distLabel =
+                    distM >= 1000 ? `${(distM / 1000).toFixed(1)} км` : `${distM} м`;
+                  return (
+                    <button
+                      key={br.id}
+                      onClick={() => {
+                        onTeleportCoords(Math.round(br.x - br.lengthM * 0.5 - 30), br.z);
+                        setMapOpen(false);
+                      }}
+                      className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-400/15 bg-[#131d31] px-3 py-2 text-left text-xs transition-colors hover:border-sky-400/60"
+                    >
+                      <div>
+                        <div className="font-semibold text-white">{br.name}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {br.style === 'cable_stayed' ? 'Вантовый мост' : 'Речной мост'} · {br.lengthM} м
+                        </div>
+                      </div>
+                      <span className="ml-2 shrink-0 font-semibold text-sky-400 tabular-nums">
+                        {distLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+                <div className="mt-1 text-[10px] text-slate-400">
+                  Схема трассы и POI на карте появятся на следующем этапе (шаг 12).
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-xs font-semibold text-slate-300">Локации</div>
+                {WORLD_LOCATIONS.map((loc) => {
+                  const dist = Math.round(Math.hypot(loc.x - hud.x, loc.z - hud.z));
+                  return (
+                    <button
+                      key={loc.id}
+                      onClick={() => {
+                        onTeleport(loc.id);
+                        setMapOpen(false);
+                      }}
+                      className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-400/15 bg-[#131d31] px-3 py-2 text-left text-xs transition-colors hover:border-amber-400/60"
+                    >
+                      <div>
+                        <div className="font-semibold text-white">{loc.name}</div>
+                        <div className="text-[10px] text-slate-400">{loc.description}</div>
+                      </div>
+                      <span className="ml-2 shrink-0 font-semibold text-amber-400 tabular-nums">
+                        {dist} м
+                      </span>
+                    </button>
+                  );
+                })}
 
-            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-400">
-              <span>● <span className="text-sky-400">Лёд/лужа</span></span>
-              <span>● <span className="text-orange-400">Авария</span></span>
-              <span>● <span className="text-red-400">Костёр</span></span>
-              <span>● <span className="text-yellow-400">Лоси</span></span>
-              <span>● <span className="text-amber-700">Ветки/дерево</span></span>
-              <span>● <span className="text-slate-200">Перемёт</span></span>
-              <span>■ <span className="text-amber-500">Мост</span></span>
-            </div>
+                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-400">
+                  <span>● <span className="text-sky-400">Лёд/лужа</span></span>
+                  <span>● <span className="text-orange-400">Авария</span></span>
+                  <span>● <span className="text-red-400">Костёр</span></span>
+                  <span>● <span className="text-yellow-400">Лоси</span></span>
+                  <span>● <span className="text-amber-700">Ветки/дерево</span></span>
+                  <span>● <span className="text-slate-200">Перемёт</span></span>
+                  <span>■ <span className="text-amber-500">Мост</span></span>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>

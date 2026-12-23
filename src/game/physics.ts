@@ -9,7 +9,8 @@ import type {
   VehicleOwnedState,
   VehicleSpec,
 } from './types';
-import { StaticCollider, TaigaWorldData, WORLD_HALF } from './worldData';
+import type { StaticCollider } from './worldData';
+import type { WorldRuntime } from './worldRuntime';
 
 export interface WheelSimState {
   id: number; // 0=FL, 1=FR, 2=RL, 3=RR
@@ -189,10 +190,10 @@ export class VehiclePhysics {
   private readonly _trailerRight = new THREE.Vector3();
   private readonly _trailerMat = new THREE.Matrix4();
 
-  private readonly world: TaigaWorldData;
+  private world: WorldRuntime;
   private readonly cb: PhysicsCallbacks;
 
-  constructor(world: TaigaWorldData, cb: PhysicsCallbacks) {
+  constructor(world: WorldRuntime, cb: PhysicsCallbacks) {
     this.world = world;
     this.cb = cb;
     for (let i = 0; i < 4; i++) {
@@ -254,8 +255,40 @@ export class VehiclePhysics {
     if (!this.spec.hasDiffLock) this.diffLock = false;
 
     if (!preserveTransform) {
-      // На старте смотрим прямо на тестовый асфальтовый участок от лесопилки (+Z)
-      this.resetAt(0, 8, 0);
+      const sp = this.world.getDefaultSpawn();
+      this.resetAt(sp.x, sp.z, sp.headingRad);
+    }
+  }
+
+  public setWorld(world: WorldRuntime): void {
+    this.world = world;
+    this.winchActive = false;
+    this.winchAnchor = null;
+    this.activeEventLabel = null;
+    this.lastBranchEventId = -1;
+  }
+
+  // Сдвигает все локальные координаты физики на (-shiftX, -shiftZ) при пересчёте floating origin
+  public shiftOrigin(shiftX: number, shiftZ: number): void {
+    this.pos.x -= shiftX;
+    this.pos.z -= shiftZ;
+    this.prevPos.x -= shiftX;
+    this.prevPos.z -= shiftZ;
+    this.trailerPos.x -= shiftX;
+    this.trailerPos.z -= shiftZ;
+    this.prevTrailerPos.x -= shiftX;
+    this.prevTrailerPos.z -= shiftZ;
+    if (this.winchAnchor) {
+      this.winchAnchor.x -= shiftX;
+      this.winchAnchor.z -= shiftZ;
+    }
+    for (let i = 0; i < this.wheels.length; i++) {
+      this.wheels[i].contactPoint.x -= shiftX;
+      this.wheels[i].contactPoint.z -= shiftZ;
+    }
+    for (let i = 0; i < this.droppedCargo.length; i++) {
+      this.droppedCargo[i].pos.x -= shiftX;
+      this.droppedCargo[i].pos.z -= shiftZ;
     }
   }
 
@@ -1394,16 +1427,8 @@ export class VehiclePhysics {
       this.isFlipped = false;
     }
 
-    // Prevent escaping world perimeter bowl
-    const bound = WORLD_HALF - 28;
-    if (Math.abs(this.pos.x) > bound) {
-      this.pos.x = Math.sign(this.pos.x) * bound;
-      this.vel.x *= -0.25;
-    }
-    if (Math.abs(this.pos.z) > bound) {
-      this.pos.z = Math.sign(this.pos.z) * bound;
-      this.vel.z *= -0.25;
-    }
+    // Границы мира определяются активной реализацией (полигон 2400×2400 м или коридор ~20 км)
+    this.world.clampBounds(this.pos, this.vel);
 
     // 11. Static object collisions (trees, rocks, buildings) via O(1) spatial hash
     this.resolveStaticCollisions();

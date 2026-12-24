@@ -1,9 +1,12 @@
 import {
+  hasStateChanged,
   MP_DEFAULT_ROOM,
   MP_MAX_PLAYERS,
   MP_WS_PATH,
+  packCompactState,
   sanitizeNickname,
   sanitizeRoomCode,
+  unpackCompactState,
   type ClientToServerMsg,
   type MpCarState,
   type MpCollisionPayload,
@@ -138,6 +141,7 @@ export class MultiplayerClient {
   private clientBytesTx = 0;
   private clientBytesRx = 0;
   private serverTraffic: MpTrafficStats | null = null;
+  private lastSentState: Omit<MpCarState, 'id'> | null = null;
   private lastSendAt = 0;
   private lastUiEmitAt = 0;
 
@@ -229,6 +233,9 @@ export class MultiplayerClient {
     this.pingMs = 0;
     this.txRateHz = 0;
     this.rxRateHz = 0;
+    this.clientBytesTx = 0;
+    this.clientBytesRx = 0;
+    this.lastSentState = null;
     this.emitUi(true);
   }
 
@@ -249,11 +256,14 @@ export class MultiplayerClient {
   public maybeSendState(state: Omit<MpCarState, 'id'>, isMoving: boolean): void {
     if (!this.isConnected()) return;
     const now = performance.now();
-    // В движении ~30 Гц, на стоянке ~8 Гц — убирает рывки при медленном качении и парковке
-    const minInterval = isMoving ? 32 : 120;
+    const changed = !this.lastSentState || hasStateChanged(state, this.lastSentState);
+    // В движении ~15 Гц, при изменении на месте сразу, а если машина стоит без изменений — keepalive раз в 2 с
+    const minInterval = isMoving ? 65 : changed ? 180 : 2000;
     if (now - this.lastSendAt < minInterval) return;
+    if (!isMoving && !changed && now - this.lastSendAt < 2000) return;
     this.lastSendAt = now;
-    this.send({ type: 'state', state });
+    this.lastSentState = state;
+    this.sendRaw(['s', packCompactState(state, 0)]);
   }
 
   public getMetrics(): MpNetworkMetrics {
@@ -342,13 +352,29 @@ export class MultiplayerClient {
       const raw = String(ev.data);
       this.clientBytesRx += raw.length;
       this.tickRateCounters(false);
-      let msg: ServerToClientMsg;
+      let msg: ServerToClientMsg | unknown[];
       try {
-        msg = JSON.parse(raw) as ServerToClientMsg;
+        msg = JSON.parse(raw) as ServerToClientMsg | unknown[];
       } catch {
         return;
       }
-      this.handleMessage(msg);
+      if (Array.isArray(msg) && msg[0] === 'b' && Array.isArray(msg[2])) {
+        const serverTs = typeof msg[1] === 'number' ? msg[1] : Date.now();
+        const nowPerf = performance.now();
+        for (const item of msg[2]) {
+          if (!Array.isArray(item) || item.length < 2 || typeof item[0] !== 'string') continue;
+          if (item[0] === this.playerId) continue;
+          const entry = this.remotes.get(item[0]);
+          if (!entry) continue;
+          const st = unpackCompactState(item[0], item[1], serverTs);
+          if (st) this.pushBufferedState(entry, st, nowPerf);
+        }
+        this.emitUi(false);
+        return;
+      }
+      if (!Array.isArray(msg)) {
+        this.handleMessage(msg);
+      }
     };
 
     ws.onclose = () => {
@@ -531,12 +557,16 @@ export class MultiplayerClient {
     }
   }
 
-  private send(msg: ClientToServerMsg): void {
+  private sendRaw(payload: unknown): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    const raw = JSON.stringify(msg);
+    const raw = JSON.stringify(payload);
     this.clientBytesTx += raw.length;
     this.ws.send(raw);
     this.tickRateCounters(true);
+  }
+
+  private send(msg: ClientToServerMsg): void {
+    this.sendRaw(msg);
   }
 
   private tickRateCounters(isTx: boolean): void {
@@ -558,7 +588,7 @@ export class MultiplayerClient {
     this.send({ type: 'ping', clientTs: Date.now() });
     this.pingTimer = window.setInterval(() => {
       this.send({ type: 'ping', clientTs: Date.now() });
-    }, 2000);
+    }, 4000);
   }
 
   private clearPingTimer(): void {

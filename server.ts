@@ -12,6 +12,7 @@ import {
   MP_MAX_PLAYERS,
   MP_TICK_HZ,
   MP_WS_PATH,
+  packCompactState,
   resolveCarPairCollision,
   sanitizeColor,
   sanitizeNickname,
@@ -20,8 +21,10 @@ import {
   sanitizeUpgrades,
   sanitizeVehicleId,
   sanitizeWorldMode,
+  unpackCompactState,
   type ClientToServerMsg,
   type MpCarState,
+  type MpCompactState,
   type MpPlayerProfile,
   type MpRoomInfo,
   type MpServerInfoResponse,
@@ -42,6 +45,8 @@ interface ConnectedPlayer {
   roomCode: string | null;
   profile: MpPlayerProfile;
   state: MpCarState | null;
+  stateDirty: boolean;
+  lastBroadcastAt: number;
   lastStateAt: number;
   lastSeenAt: number;
   msgWindowStart: number;
@@ -274,13 +279,27 @@ function handleMessage(player: ConnectedPlayer, rawText: string): void {
     return;
   }
 
-  let parsed: ClientToServerMsg;
+  let parsed: ClientToServerMsg | unknown[];
   try {
-    parsed = JSON.parse(rawText) as ClientToServerMsg;
+    parsed = JSON.parse(rawText) as ClientToServerMsg | unknown[];
   } catch {
     return;
   }
-  if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') return;
+
+  // Компактный пакет позиции: ["s", MpCompactState]
+  if (Array.isArray(parsed) && parsed[0] === 's' && Array.isArray(parsed[1])) {
+    if (!player.roomCode) return;
+    const nextState = unpackCompactState(player.id, parsed[1], now);
+    if (nextState) {
+      nextState.t = now;
+      player.state = nextState;
+      player.stateDirty = true;
+      player.lastStateAt = now;
+    }
+    return;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.type !== 'string') return;
 
   if (parsed.type === 'ping') {
     const clientTs = clampNum(parsed.clientTs, 0, Number.MAX_SAFE_INTEGER, now);
@@ -330,6 +349,8 @@ function handleMessage(player: ConnectedPlayer, rawText: string): void {
       pingMs: 0,
     };
     player.state = null;
+    player.stateDirty = false;
+    player.lastBroadcastAt = 0;
     room.players.set(player.id, player);
 
     const playersList = Array.from(room.players.values()).map((p) => p.profile);
@@ -398,6 +419,7 @@ function handleMessage(player: ConnectedPlayer, rawText: string): void {
     const nextState = sanitizeIncomingState(player.id, parsed.state as unknown as Record<string, unknown>, player.state);
     if (nextState) {
       player.state = nextState;
+      player.stateDirty = true;
       player.lastStateAt = now;
     }
   }
@@ -473,6 +495,8 @@ async function startServer(): Promise<void> {
         pingMs: 0,
       },
       state: null,
+      stateDirty: false,
+      lastBroadcastAt: 0,
       lastStateAt: 0,
       lastSeenAt: now,
       msgWindowStart: now,
@@ -519,17 +543,44 @@ async function startServer(): Promise<void> {
     for (const room of rooms.values()) {
       if (room.players.size === 0) continue;
       const activePlayers = Array.from(room.players.values());
-      const states: MpCarState[] = [];
+
+      // Собираем только изменившиеся состояния (или heartbeat раз в 3 с для стоящих машин)
+      const dirtyEntries: Array<{ id: string; tuple: MpCompactState; player: ConnectedPlayer }> = [];
       for (const p of activePlayers) {
-        if (p.state) states.push(p.state);
+        if (!p.state) continue;
+        if (p.stateDirty || now - p.lastBroadcastAt >= 3000) {
+          dirtyEntries.push({
+            id: p.id,
+            tuple: packCompactState(p.state, now - p.state.t),
+            player: p,
+          });
+        }
       }
 
-      if (states.length > 0) {
-        broadcastRoom(room, {
-          type: 'state:batch',
-          states,
-          serverTs: now,
-        });
+      if (dirtyEntries.length > 0 && activePlayers.length >= 2) {
+        // Не возвращаем игроку его собственное состояние (экономит до 100% при 2 игроках и 1/N при N игроках)
+        for (const recipient of activePlayers) {
+          if (recipient.ws.readyState !== WebSocket.OPEN) continue;
+          const items: Array<[string, MpCompactState]> = [];
+          for (const e of dirtyEntries) {
+            if (e.id === recipient.id) continue;
+            items.push([e.id, e.tuple]);
+          }
+          if (items.length === 0) continue;
+          const payload = JSON.stringify(['b', now, items]);
+          serverWsBytesOut += Buffer.byteLength(payload, 'utf8');
+          serverWsMsgsOut++;
+          recipient.ws.send(payload);
+        }
+        for (const e of dirtyEntries) {
+          e.player.stateDirty = false;
+          e.player.lastBroadcastAt = now;
+        }
+      } else if (dirtyEntries.length > 0) {
+        for (const e of dirtyEntries) {
+          e.player.stateDirty = false;
+          e.player.lastBroadcastAt = now;
+        }
       }
 
       if (room.collisionsEnabled && activePlayers.length >= 2) {

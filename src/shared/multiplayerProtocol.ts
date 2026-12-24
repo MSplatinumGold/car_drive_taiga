@@ -11,7 +11,7 @@ import type { WorldModeId } from '../game/worldSchema';
 
 export const MP_MAX_PLAYERS = 10;
 export const MP_DEFAULT_ROOM = 'taiga';
-export const MP_TICK_HZ = 30;
+export const MP_TICK_HZ = 15;
 export const MP_WS_PATH = '/ws';
 export const MP_MAX_MSG_BYTES = 16384;
 export const MP_COLLISION_COOLDOWN_MS = 110;
@@ -241,6 +241,177 @@ export type ServerToClientMsg =
       code: string;
       message: string;
     };
+
+/**
+ * Компактный массив состояния (в ~8 раз меньше JSON-объекта с длинными ключами и float64):
+ * [0..2]: x,y,z (см)
+ * [3..6]: qx,qy,qz,qw (×1000)
+ * [7..9]: vx,vy,vz (×10 м/с)
+ * [10]: angVelY (×100)
+ * [11]: speedKmh (целое)
+ * [12]: steerAngle (×100)
+ * [13]: rpm (÷10, целое)
+ * [14]: gear (-1..6)
+ * [15]: flags (1=braking, 2=reversing, 4=chains, 8=trailer, 16|32=lightMode)
+ * [16..19]: wheelSprings (мм)
+ * [20]: ageMs / 0 при отправке с клиента
+ * [21..27]: опционально прицеп [tx,ty,tz (см), tqx,tqy,tqz,tqw (×1000)], только при flags & 8
+ */
+export type MpCompactState = number[];
+
+export function packCompactState(s: Omit<MpCarState, 'id'>, ageMs = 0): MpCompactState {
+  const flags =
+    (s.braking ? 1 : 0) |
+    (s.reversing ? 2 : 0) |
+    (s.chainsEquipped ? 4 : 0) |
+    (s.trailerAttached ? 8 : 0) |
+    ((s.lightMode & 3) << 4);
+  const sp = s.wheelSprings;
+  const arr: number[] = [
+    Math.round(s.x * 100),
+    Math.round(s.y * 100),
+    Math.round(s.z * 100),
+    Math.round(s.qx * 1000),
+    Math.round(s.qy * 1000),
+    Math.round(s.qz * 1000),
+    Math.round(s.qw * 1000),
+    Math.round(s.vx * 10),
+    Math.round(s.vy * 10),
+    Math.round(s.vz * 10),
+    Math.round(s.angVelY * 100),
+    Math.round(s.speedKmh),
+    Math.round(s.steerAngle * 100),
+    Math.round(s.rpm * 0.1),
+    Math.round(s.gear),
+    flags,
+    sp ? Math.round(sp[0] * 1000) : 330,
+    sp ? Math.round(sp[1] * 1000) : 330,
+    sp ? Math.round(sp[2] * 1000) : 330,
+    sp ? Math.round(sp[3] * 1000) : 330,
+    Math.max(0, Math.min(5000, Math.round(ageMs))),
+  ];
+  if (s.trailerAttached) {
+    arr.push(
+      Math.round(s.trailerX * 100),
+      Math.round(s.trailerY * 100),
+      Math.round(s.trailerZ * 100),
+      Math.round(s.trailerQx * 1000),
+      Math.round(s.trailerQy * 1000),
+      Math.round(s.trailerQz * 1000),
+      Math.round(s.trailerQw * 1000)
+    );
+  }
+  return arr;
+}
+
+export function unpackCompactState(
+  id: string,
+  arr: unknown,
+  serverTs: number
+): MpCarState | null {
+  if (!Array.isArray(arr) || arr.length < 21) return null;
+  const x = clampNum(arr[0], -300000, 2500000, NaN) * 0.01;
+  const y = clampNum(arr[1], -8000, 40000, NaN) * 0.01;
+  const z = clampNum(arr[2], -350000, 350000, NaN) * 0.01;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+
+  let qx = clampNum(arr[3], -1100, 1100, 0) * 0.001;
+  let qy = clampNum(arr[4], -1100, 1100, 0) * 0.001;
+  let qz = clampNum(arr[5], -1100, 1100, 0) * 0.001;
+  let qw = clampNum(arr[6], -1100, 1100, 1) * 0.001;
+  const qLen = Math.hypot(qx, qy, qz, qw);
+  if (qLen < 1e-3) {
+    qx = 0; qy = 0; qz = 0; qw = 1;
+  } else {
+    qx /= qLen; qy /= qLen; qz /= qLen; qw /= qLen;
+  }
+
+  const flags = Math.round(clampNum(arr[15], 0, 63, 0));
+  const braking = (flags & 1) !== 0;
+  const reversing = (flags & 2) !== 0;
+  const chainsEquipped = (flags & 4) !== 0;
+  const trailerAttached = (flags & 8) !== 0;
+  const lmRaw = (flags >> 4) & 3;
+  const lightMode = (lmRaw >= 2 ? 2 : lmRaw >= 1 ? 1 : 0) as LightMode;
+
+  let trailerX = x;
+  let trailerY = y;
+  let trailerZ = z;
+  let trailerQx = 0;
+  let trailerQy = 0;
+  let trailerQz = 0;
+  let trailerQw = 1;
+  if (trailerAttached && arr.length >= 28) {
+    trailerX = clampNum(arr[21], -300000, 2500000, arr[0] as number) * 0.01;
+    trailerY = clampNum(arr[22], -8000, 40000, arr[1] as number) * 0.01;
+    trailerZ = clampNum(arr[23], -350000, 350000, arr[2] as number) * 0.01;
+    trailerQx = clampNum(arr[24], -1100, 1100, 0) * 0.001;
+    trailerQy = clampNum(arr[25], -1100, 1100, 0) * 0.001;
+    trailerQz = clampNum(arr[26], -1100, 1100, 0) * 0.001;
+    trailerQw = clampNum(arr[27], -1100, 1100, 1) * 0.001;
+    const tqLen = Math.hypot(trailerQx, trailerQy, trailerQz, trailerQw);
+    if (tqLen < 1e-3) {
+      trailerQx = 0; trailerQy = 0; trailerQz = 0; trailerQw = 1;
+    } else {
+      trailerQx /= tqLen; trailerQy /= tqLen; trailerQz /= tqLen; trailerQw /= tqLen;
+    }
+  }
+
+  const ageMs = clampNum(arr[20], 0, 5000, 0);
+
+  return {
+    id,
+    x,
+    y,
+    z,
+    qx,
+    qy,
+    qz,
+    qw,
+    vx: clampNum(arr[7], -900, 900, 0) * 0.1,
+    vy: clampNum(arr[8], -600, 600, 0) * 0.1,
+    vz: clampNum(arr[9], -900, 900, 0) * 0.1,
+    angVelY: clampNum(arr[10], -1000, 1000, 0) * 0.01,
+    speedKmh: clampNum(arr[11], -180, 260, 0),
+    steerAngle: clampNum(arr[12], -110, 110, 0) * 0.01,
+    rpm: clampNum(arr[13], 0, 1000, 90) * 10,
+    gear: Math.round(clampNum(arr[14], -1, 6, 0)),
+    braking,
+    reversing,
+    lightMode,
+    chainsEquipped,
+    trailerAttached,
+    trailerX,
+    trailerY,
+    trailerZ,
+    trailerQx,
+    trailerQy,
+    trailerQz,
+    trailerQw,
+    wheelSprings: [
+      clampNum(arr[16], 0, 1500, 330) * 0.001,
+      clampNum(arr[17], 0, 1500, 330) * 0.001,
+      clampNum(arr[18], 0, 1500, 330) * 0.001,
+      clampNum(arr[19], 0, 1500, 330) * 0.001,
+    ],
+    t: Math.max(0, serverTs - ageMs),
+  };
+}
+
+export function hasStateChanged(a: Omit<MpCarState, 'id'>, b: Omit<MpCarState, 'id'>): boolean {
+  if (Math.abs(a.x - b.x) > 0.015 || Math.abs(a.y - b.y) > 0.015 || Math.abs(a.z - b.z) > 0.015) return true;
+  if (
+    Math.abs(a.qx - b.qx) > 0.004 ||
+    Math.abs(a.qy - b.qy) > 0.004 ||
+    Math.abs(a.qz - b.qz) > 0.004 ||
+    Math.abs(a.qw - b.qw) > 0.004
+  ) return true;
+  if (Math.abs(a.steerAngle - b.steerAngle) > 0.02) return true;
+  if (a.braking !== b.braking || a.reversing !== b.reversing || a.lightMode !== b.lightMode) return true;
+  if (a.chainsEquipped !== b.chainsEquipped || a.trailerAttached !== b.trailerAttached || a.gear !== b.gear) return true;
+  if (a.trailerAttached && (Math.abs(a.trailerX - b.trailerX) > 0.02 || Math.abs(a.trailerZ - b.trailerZ) > 0.02)) return true;
+  return false;
+}
 
 export function clampNum(val: unknown, min: number, max: number, fallback: number): number {
   const n = typeof val === 'number' ? val : Number(val);

@@ -586,7 +586,8 @@ export function DebugPanel({
                         <div className="col-span-2 flex justify-between text-[10px] tabular-nums">
                           <span className="text-slate-400">Сервер Вх / Исх</span>
                           <span className="text-slate-300">
-                            {formatBytes(st.bytesIn)} / {formatBytes(st.bytesOut)}
+                            {formatBytes(st.bytesIn)} / {formatBytes(st.bytesOut)} ·{' '}
+                            {formatBytes(st.totalBytes / Math.max(1, st.uptimeSec))}/с
                           </span>
                         </div>
                       </>

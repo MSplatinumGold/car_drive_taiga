@@ -171,8 +171,8 @@ export class RemoteCarsSystem {
     }
 
     const nowPerf = performance.now();
-    // Буфер 115 мс (~3.5 кадра при 30 Гц) гасит джиттер сети без заметного запаздывания
-    const renderTs = nowPerf - 115;
+    // Буфер 135 мс (~2 интервала при 15 Гц) сохраняет плавную интерполяцию Эрмита при минимальном трафике
+    const renderTs = nowPerf - 135;
 
     for (const [id, remote] of remotes.entries()) {
       if (!remote.latest) {
@@ -356,10 +356,10 @@ export class RemoteCarsSystem {
     if (buf.length === 0) return remote.latest!;
     if (buf.length === 1) return buf[0].state;
 
-    // Если рендер чуть впереди последнего пакета — мягкая экстраполяция по скорости до 180 мс
+    // Если рендер чуть впереди последнего пакета — мягкая экстраполяция по скорости до 220 мс
     const last = buf[buf.length - 1];
     if (renderTs >= last.sampleTs) {
-      const extrapSec = Math.min(0.18, (renderTs - last.sampleTs) * 0.001);
+      const extrapSec = Math.min(0.22, (renderTs - last.sampleTs) * 0.001);
       const s = last.state;
       // Доворачиваем yaw на экстраполируемом отрезке при поворотах
       let qx = s.qx;

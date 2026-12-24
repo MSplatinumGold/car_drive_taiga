@@ -8,6 +8,8 @@ import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { TaigaAudioEngine } from './audio';
 import { buildCarRig, buildTrailerRig, CarRig, createCargoObject, TrailerRig } from './carBuilder';
 import {
+  DEFAULT_TUNING,
+  ENGINE_STAGE_OPTIONS,
   getLocationById,
   GRAPHICS_PRESETS,
   RADIO_LABELS,
@@ -48,6 +50,7 @@ import type {
   TouchInputState,
   UpgradeId,
   VehicleId,
+  VehicleTuning,
   WeatherType,
 } from './types';
 import { ChunkStreamer } from './chunkStreamer';
@@ -57,6 +60,16 @@ import { CorridorWorld } from './corridorWorld';
 import { TaigaWorldData } from './worldData';
 import type { WorldRuntime } from './worldRuntime';
 import { computeFloatingOriginShift, type WorldModeId } from './worldSchema';
+import {
+  MultiplayerClient,
+  type MpUiSnapshot,
+} from './multiplayerClient';
+import { RemoteCarsSystem } from './remoteCars';
+import {
+  MP_COLLISION_COOLDOWN_MS,
+  resolveCarPairCollision,
+  sanitizeNickname,
+} from '../shared/multiplayerProtocol';
 
 const FIXED_DT = 1 / 120;
 const CAMERA_ORDER: CameraMode[] = [
@@ -224,6 +237,7 @@ const TIME_CONFIGS: Record<
 export interface TaigaEngineCallbacks {
   onHudUpdate: (snap: HudSnapshot) => void;
   onSaveUpdate: (save: SaveState) => void;
+  onMpUpdate?: (snap: MpUiSnapshot) => void;
 }
 
 export class TaigaGameEngine {
@@ -258,6 +272,9 @@ export class TaigaGameEngine {
   private trailerRig: TrailerRig;
   private physics: VehiclePhysics;
   private audio = new TaigaAudioEngine();
+  private mpClient: MultiplayerClient;
+  private remoteCars: RemoteCarsSystem;
+  private localPairCooldowns = new Map<string, number>();
 
   private winchLine: THREE.Line;
   private droppedMeshes = new Map<number, THREE.Object3D>();
@@ -462,6 +479,64 @@ export class TaigaGameEngine {
     const owned = this.save.vehicles[this.save.activeVehicle];
     this.physics.loadVehicle(this.save.activeVehicle, owned, false);
     this.physics.setTrailerAttached(this.save.trailerAttached);
+
+    this.remoteCars = new RemoteCarsSystem(
+      this.save.graphics.materialTier,
+      this.textures,
+      !this.isSoftwareGl && this.save.graphics.shadowMapSize > 0
+    );
+    this.scene.add(this.remoteCars.group);
+
+    this.mpClient = new MultiplayerClient({
+      onWelcome: (room) => {
+        if (this.save.worldMode !== room.worldMode) {
+          this.setWorldMode(room.worldMode);
+        }
+        this.showToast(`Мультиплеер: комната «${room.code}» (${room.playerCount}/${room.maxPlayers})`, 'good');
+      },
+      onRoomSettingsChanged: (room) => {
+        if (this.save.worldMode !== room.worldMode) {
+          this.setWorldMode(room.worldMode);
+          this.showToast(`Хост сменил карту комнаты`, 'info');
+        }
+      },
+      onPlayerJoined: (p) => {
+        this.showToast(`Подключился: ${p.name}`, 'info');
+      },
+      onPlayerLeft: () => {
+        this.showToast('Игрок вышел из комнаты', 'info');
+      },
+      onCollisionImpulse: (col, myId) => {
+        if (!this.mpClient.isCollisionsEnabled()) return;
+        const isA = col.aId === myId;
+        const dvx = isA ? col.dvAx : col.dvBx;
+        const dvz = isA ? col.dvAz : col.dvBz;
+        const dYaw = isA ? col.dYawA : col.dYawB;
+        const push = isA ? col.pushA : col.pushB;
+        const nx = isA ? col.nx : -col.nx;
+        const nz = isA ? col.nz : -col.nz;
+        // Мягкое серверное подтверждение, если локальный импульс ещё не отработал
+        const otherId = isA ? col.bId : col.aId;
+        const lastLocal = this.localPairCooldowns.get(otherId) ?? 0;
+        const factor = performance.now() - lastLocal < MP_COLLISION_COOLDOWN_MS * 1.4 ? 0.35 : 0.9;
+        this.physics.applyExternalImpulse(
+          dvx * factor,
+          dvz * factor,
+          dYaw * factor,
+          nx * push * factor,
+          nz * push * factor,
+          col.impactSpeed * factor,
+          nx,
+          nz
+        );
+      },
+      onError: (msg) => {
+        this.showToast(msg, 'bad');
+      },
+      onUiChange: (snap) => {
+        this.callbacks.onMpUpdate?.(snap);
+      },
+    });
 
     const castShad = !this.isSoftwareGl && this.save.graphics.shadowMapSize > 0;
     this.carRig = buildCarRig(
@@ -758,6 +833,10 @@ export class TaigaGameEngine {
       );
       this.trailerRig.root.visible = this.physics.trailerAttached;
       this.scene.add(this.trailerRig.root);
+      this.remoteCars.setGraphics(
+        next.materialTier,
+        !this.isSoftwareGl && next.shadowMapSize > 0
+      );
     } else {
       this.env.terrainUniforms.uSparkle.value =
         this.save.season === 'winter' ? next.snowSparkle : this.save.season === 'thaw' ? next.snowSparkle * 0.25 : 0;
@@ -1292,6 +1371,23 @@ export class TaigaGameEngine {
             biomeLabel: 'Тайга (полигон)',
             nearestCity: 'Лесопилка',
           }),
+      mp: (() => {
+        const m = this.mpClient.getMetrics();
+        return {
+          status: m.status,
+          roomCode: m.roomCode,
+          isHost: m.isHost,
+          pingMs: m.pingMs,
+          txRateHz: m.txRateHz,
+          rxRateHz: m.rxRateHz,
+          playerCount: m.playerCount,
+          maxPlayers: m.maxPlayers,
+          collisionsServer: m.collisionsServer,
+          collisionsLocal: m.collisionsLocal,
+          collisionsEnabled: m.collisionsEnabled,
+          lastError: m.lastError,
+        };
+      })(),
     };
   }
 
@@ -1305,12 +1401,14 @@ export class TaigaGameEngine {
     this.audio.playClick(true);
     this.showToast(`Выбрана: ${VEHICLE_SPECS[id].name}`, 'good');
     this.persistAndNotify();
+    this.syncMpProfile();
   }
 
   public paintVehicle(hex: string): void {
     this.save.vehicles[this.save.activeVehicle].color = hex;
     this.rebuildCarRig();
     this.persistAndNotify();
+    this.syncMpProfile();
   }
 
   public buyUpgrade(id: UpgradeId): void {
@@ -1327,6 +1425,80 @@ export class TaigaGameEngine {
     this.audio.playDeliverySuccess();
     this.showToast(`Установлено бесплатно: ${info.name}`, 'good');
     this.persistAndNotify();
+    this.syncMpProfile();
+  }
+
+  public updateTuning(patch: Partial<VehicleTuning>): void {
+    const owned = this.save.vehicles[this.save.activeVehicle];
+    const current = owned.tuning ?? DEFAULT_TUNING;
+    owned.tuning = { ...current, ...patch };
+    this.physics.loadVehicle(this.save.activeVehicle, owned, true);
+    this.persistAndNotify();
+    this.syncMpProfile();
+  }
+
+  public resetTuning(): void {
+    const owned = this.save.vehicles[this.save.activeVehicle];
+    owned.tuning = { ...DEFAULT_TUNING };
+    this.physics.loadVehicle(this.save.activeVehicle, owned, true);
+    this.audio.playClick(true);
+    this.showToast('Настройки сброшены в сток', 'info');
+    this.persistAndNotify();
+    this.syncMpProfile();
+  }
+
+  // --- Мультиплеер (Express + WebSocket, порт 3000) ---
+  public mpConnect(nickname: string, roomCode: string): void {
+    const owned = this.save.vehicles[this.save.activeVehicle];
+    this.mpClient.connect(roomCode, this.save.worldMode, {
+      name: sanitizeNickname(nickname, 'Водитель'),
+      vehicleId: this.save.activeVehicle,
+      color: owned.color,
+      upgrades: owned.upgrades,
+      tuning: owned.tuning ?? DEFAULT_TUNING,
+    });
+  }
+
+  public mpDisconnect(): void {
+    this.mpClient.disconnect();
+    this.remoteCars.clear();
+  }
+
+  public mpRefreshInfo(): void {
+    void this.mpClient.fetchServerInfo();
+  }
+
+  public mpSetRoomSettings(patch: { worldMode?: WorldModeId; collisionsEnabled?: boolean }): void {
+    this.mpClient.sendRoomSettings(patch);
+  }
+
+  public mpTeleportToPlayer(playerId: string): void {
+    const remote = this.mpClient.getRemotes().get(playerId);
+    if (!remote || !remote.latest) {
+      this.showToast('Координаты игрока ещё не получены', 'warn');
+      return;
+    }
+    this.teleportToCoords(remote.latest.x + 5.5, remote.latest.z + 2.5);
+    this.showToast(`Переход к игроку: ${remote.profile.name}`, 'good');
+  }
+
+  public getMpUiSnapshot(): MpUiSnapshot {
+    return this.mpClient.getUiSnapshot();
+  }
+
+  private syncMpProfile(nicknameOverride?: string): void {
+    if (!this.mpClient.isConnected()) return;
+    const owned = this.save.vehicles[this.save.activeVehicle];
+    const current = this.mpClient.getUiSnapshot().players.find(
+      (p) => p.id === this.mpClient.getPlayerId()
+    );
+    this.mpClient.sendProfile({
+      name: nicknameOverride ?? current?.name ?? 'Водитель',
+      vehicleId: this.save.activeVehicle,
+      color: owned.color,
+      upgrades: owned.upgrades,
+      tuning: owned.tuning ?? DEFAULT_TUNING,
+    });
   }
 
   public getRoadPolylines(): Array<Array<{ x: number; z: number }>> {
@@ -1739,6 +1911,60 @@ export class TaigaGameEngine {
             autoClutchAssist: this.save.physics.autoClutchAssist,
             season: this.save.season,
           });
+          // Локальная мгновенная обработка столкновений с машинами других игроков (120 Гц)
+          if (this.mpClient.isConnected() && this.mpClient.isCollisionsEnabled()) {
+            const ox = this.corridorWorld && this.world === this.corridorWorld ? this.corridorWorld.origin.originX : 0;
+            const oz = this.corridorWorld && this.world === this.corridorWorld ? this.corridorWorld.origin.originZ : 0;
+            const nowPerf = performance.now();
+            for (const [otherId, remote] of this.mpClient.getRemotes().entries()) {
+              const rs = remote.latest;
+              if (!rs) continue;
+              const lastCol = this.localPairCooldowns.get(otherId) ?? 0;
+              if (nowPerf - lastCol < MP_COLLISION_COOLDOWN_MS) continue;
+              const col = resolveCarPairCollision(
+                {
+                  id: 'me',
+                  x: this.physics.pos.x + ox,
+                  y: this.physics.pos.y,
+                  z: this.physics.pos.z + oz,
+                  qx: this.physics.quat.x,
+                  qy: this.physics.quat.y,
+                  qz: this.physics.quat.z,
+                  qw: this.physics.quat.w,
+                  vx: this.physics.vel.x,
+                  vz: this.physics.vel.z,
+                  vehicleId: this.save.activeVehicle,
+                },
+                {
+                  id: otherId,
+                  x: rs.x,
+                  y: rs.y,
+                  z: rs.z,
+                  qx: rs.qx,
+                  qy: rs.qy,
+                  qz: rs.qz,
+                  qw: rs.qw,
+                  vx: rs.vx,
+                  vz: rs.vz,
+                  vehicleId: remote.profile.vehicleId,
+                }
+              );
+              if (col) {
+                this.localPairCooldowns.set(otherId, nowPerf);
+                this.mpClient.recordLocalCollision();
+                this.physics.applyExternalImpulse(
+                  col.dvAx,
+                  col.dvAz,
+                  col.dYawA,
+                  col.nx * col.pushA,
+                  col.nz * col.pushA,
+                  col.impactSpeed,
+                  col.nx,
+                  col.nz
+                );
+              }
+            }
+          }
           this.accumulator -= FIXED_DT;
         }
       }
@@ -1782,6 +2008,7 @@ export class TaigaGameEngine {
     this.carRig.root.position.copy(this._renderPos);
     this.carRig.root.quaternion.copy(this._renderQuat);
     const attachLocalY = this.physics.getAttachLocalY();
+    const curTuning = this.physics.getTuning();
     for (let i = 0; i < 4; i++) {
       const w = this.physics.wheels[i];
       const piv = this.carRig.wheelPivots[i];
@@ -1790,7 +2017,10 @@ export class TaigaGameEngine {
       const interpSpin = THREE.MathUtils.lerp(this.physics.prevWheelSpin[i], w.spinAngle, alpha);
       const hubY = attachLocalY - interpSpring;
       piv.position.set(w.localX, hubY, w.localZ);
+      piv.rotation.order = 'YXZ';
       piv.rotation.y = interpSteer;
+      const camberDeg = w.isFront ? curTuning.frontCamberDeg : curTuning.rearCamberDeg;
+      piv.rotation.z = THREE.MathUtils.degToRad(w.isLeft ? camberDeg : -camberDeg);
       this.carRig.wheelMeshes[i].rotation.x = interpSpin;
 
       // Connect red coilover strut cleanly from inner arch mount down to wheel hub!
@@ -1833,7 +2063,9 @@ export class TaigaGameEngine {
       steerAngle: this.physics.steerCurrent,
       speedKmh: this.physics.speedKmh,
       rpm: this.physics.rpm,
-      redlineRpm: this.physics.spec.redlineRpm,
+      redlineRpm:
+        this.physics.spec.redlineRpm +
+        (ENGINE_STAGE_OPTIONS.find((o) => o.id === curTuning.engineStage)?.redlineBonus ?? 0),
       fuelFrac: 1,
       tempC: 86,
       gear: this.physics.gear,
@@ -1845,6 +2077,60 @@ export class TaigaGameEngine {
       timeSec: this.totalTimeSec,
       weatherFogFactor: fogFac,
     });
+
+    // Синхронизация мультиплеера в мировых координатах (без артефактов floating origin!)
+    const mpOx =
+      this.corridorWorld && this.world === this.corridorWorld
+        ? this.corridorWorld.origin.originX
+        : 0;
+    const mpOz =
+      this.corridorWorld && this.world === this.corridorWorld
+        ? this.corridorWorld.origin.originZ
+        : 0;
+    if (this.mpClient.isConnected()) {
+      const isMoving = Math.abs(this.physics.speedKmh) > 0.6 || throttle > 0.05 || brake > 0.05;
+      this.mpClient.maybeSendState(
+        {
+          x: this.physics.pos.x + mpOx,
+          y: this.physics.pos.y,
+          z: this.physics.pos.z + mpOz,
+          qx: this.physics.quat.x,
+          qy: this.physics.quat.y,
+          qz: this.physics.quat.z,
+          qw: this.physics.quat.w,
+          vx: this.physics.vel.x,
+          vy: this.physics.vel.y,
+          vz: this.physics.vel.z,
+          angVelY: this.physics.angVel.y,
+          speedKmh: this.physics.speedKmh,
+          steerAngle: this.physics.steerCurrent,
+          rpm: this.physics.rpm,
+          gear: this.physics.gear,
+          braking: brake > 0.1 || handbrake,
+          reversing: this.physics.gear === -1,
+          lightMode: this.lightMode,
+          chainsEquipped: this.physics.chainsEquipped,
+          trailerAttached: this.physics.trailerAttached,
+          trailerX: this.physics.trailerPos.x + mpOx,
+          trailerY: this.physics.trailerPos.y,
+          trailerZ: this.physics.trailerPos.z + mpOz,
+          trailerQx: this.physics.trailerQuat.x,
+          trailerQy: this.physics.trailerQuat.y,
+          trailerQz: this.physics.trailerQuat.z,
+          trailerQw: this.physics.trailerQuat.w,
+          t: Date.now(),
+        },
+        isMoving
+      );
+      this.remoteCars.update(
+        this.mpClient.getRemotes(),
+        mpOx,
+        mpOz,
+        dt,
+        this.totalTimeSec,
+        fogFac
+      );
+    }
 
     // Update dropped world crates meshes
     for (const dc of this.physics.droppedCargo) {
@@ -2351,6 +2637,8 @@ export class TaigaGameEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.audio.dispose();
+    this.mpClient.dispose();
+    this.remoteCars.dispose();
     this.carRig.dispose();
     this.trailerRig.dispose();
     this.scene.remove(this.env.skyMesh);

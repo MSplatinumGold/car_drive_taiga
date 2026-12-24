@@ -11,6 +11,7 @@ import {
   Menu,
   Radio,
   Sun,
+  Users,
   Volume2,
   VolumeX,
   Wrench,
@@ -47,8 +48,11 @@ interface HudOverlayProps {
   roads: Array<Array<{ x: number; z: number }>>;
   roadEvents: RoadEventData[];
   muted: boolean;
+  mpConnected: boolean;
+  mpPlayerCount: number;
   onOpenPause: () => void;
   onOpenBase: () => void;
+  onOpenMultiplayer: () => void;
   onCycleCamera: () => void;
   onCycleTime: () => void;
   onCycleWeather: () => void;
@@ -350,8 +354,11 @@ export function HudOverlay({
   roads,
   roadEvents,
   muted,
+  mpConnected,
+  mpPlayerCount,
   onOpenPause,
   onOpenBase,
+  onOpenMultiplayer,
   onCycleCamera,
   onCycleTime,
   onCycleWeather,
@@ -896,13 +903,27 @@ export function HudOverlay({
               </span>
             </div>
 
-            <button
-              onClick={onOpenBase}
-              className="pointer-events-auto inline-flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-amber-400/40 bg-[#0b1220]/84 px-3 py-1.5 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500 hover:text-slate-950"
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              Гараж и тюнинг (B)
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={onOpenBase}
+                className="pointer-events-auto inline-flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-amber-400/40 bg-[#0b1220]/84 px-3 py-1.5 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500 hover:text-slate-950"
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                Гараж и тюнинг (B)
+              </button>
+
+              <button
+                onClick={onOpenMultiplayer}
+                className={`pointer-events-auto inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  mpConnected
+                    ? 'border-emerald-400/50 bg-emerald-950/80 text-emerald-200 hover:bg-emerald-900/80'
+                    : 'border-slate-400/30 bg-[#0b1220]/84 text-slate-200 hover:border-sky-400/60'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5 text-sky-400" />
+                {mpConnected ? `Сеть ${mpPlayerCount}/10` : 'Сеть'}
+              </button>
+            </div>
           </div>
 
           {/* Top-right: Clickable Minimap */}

@@ -1,5 +1,13 @@
 import * as THREE from 'three';
-import { CARGO_TEMPLATES, SURFACE_PHYSICS, VEHICLE_SPECS } from './constants';
+import {
+  CARGO_TEMPLATES,
+  DEFAULT_TUNING,
+  DIFF_MODE_OPTIONS,
+  ENGINE_STAGE_OPTIONS,
+  SURFACE_PHYSICS,
+  TIRE_COMPOUND_OPTIONS,
+  VEHICLE_SPECS,
+} from './constants';
 import type {
   CargoKind,
   GearboxMode,
@@ -8,6 +16,7 @@ import type {
   VehicleId,
   VehicleOwnedState,
   VehicleSpec,
+  VehicleTuning,
 } from './types';
 import type { StaticCollider } from './worldData';
 import type { WorldRuntime } from './worldRuntime';
@@ -125,6 +134,44 @@ function evalLongSlipCurve(absSlip: number): number {
   return 1.0 - 0.2 * over * (2 - over);
 }
 
+// Боковая кривая сцепления: на асфальте жёсткий увод и высокий держак за пиком (~0.93),
+// на льду — ранний срыв (уже при ~5° увода) и ощутимое падение боковой силы (~0.64, выраженный снос передней оси).
+function evalLatSlipCurve(
+  absSlipAngleRad: number,
+  surface: SurfaceType,
+  stiffMult: number
+): number {
+  let stiff: number;
+  let peakRad: number;
+  let tailFloor: number;
+  if (surface === 'asphalt') {
+    stiff = 9.2 * stiffMult;
+    peakRad = 0.145;
+    tailFloor = 0.93;
+  } else if (surface === 'ice') {
+    stiff = 2.8 * stiffMult;
+    peakRad = 0.095;
+    tailFloor = 0.64;
+  } else if (surface === 'deep_snow') {
+    stiff = 3.5 * stiffMult;
+    peakRad = 0.26;
+    tailFloor = 0.78;
+  } else if (surface === 'packed_snow') {
+    stiff = 4.6 * stiffMult;
+    peakRad = 0.22;
+    tailFloor = 0.79;
+  } else {
+    stiff = 6.2 * stiffMult;
+    peakRad = 0.19;
+    tailFloor = 0.86;
+  }
+  if (absSlipAngleRad <= peakRad) {
+    return Math.sin(Math.min(Math.PI * 0.5, (absSlipAngleRad / peakRad) * Math.PI * 0.5 * Math.min(1.3, stiff / 5.5)));
+  }
+  const over = Math.min(1, (absSlipAngleRad - peakRad) / (surface === 'ice' ? 0.28 : 0.45));
+  return 1.0 - (1.0 - tailFloor) * over * (2 - over);
+}
+
 export class VehiclePhysics {
   public spec: VehicleSpec = VEHICLE_SPECS.niva;
   public owned!: VehicleOwnedState;
@@ -228,7 +275,8 @@ export class VehiclePhysics {
     this.vehicleId = id;
     this.spec = VEHICLE_SPECS[id];
     this.owned = owned;
-    const liftBonus = owned.upgrades.lift ? 0.06 : 0;
+    const tuning = this.getTuning();
+    const liftBonus = (owned.upgrades.lift ? 0.06 : 0) + tuning.rideHeightCm * 0.01;
     const halfW = this.spec.trackWidth * 0.5;
     const halfL = this.spec.wheelBase * 0.5;
 
@@ -242,7 +290,7 @@ export class VehiclePhysics {
       const w = this.wheels[i];
       w.localX = coords[i][0];
       w.localZ = coords[i][1];
-      w.springLength = this.spec.suspensionRest + liftBonus;
+      w.springLength = Math.max(0.2, this.spec.suspensionRest + liftBonus);
       w.compression = 0;
       w.omega = 0;
       w.slipRatio = 0;
@@ -292,13 +340,19 @@ export class VehiclePhysics {
     }
   }
 
+  public getTuning(): VehicleTuning {
+    return this.owned?.tuning ?? DEFAULT_TUNING;
+  }
+
   public resetAt(x: number, z: number, headingRad: number): void {
     const gy = this.world.sampleHeight(x, z);
-    const lift = this.owned.upgrades.lift ? 0.06 : 0;
-    const attachLocalY = this.spec.suspensionRest + lift - 0.14;
+    const tuning = this.getTuning();
+    const lift = (this.owned.upgrades.lift ? 0.06 : 0) + tuning.rideHeightCm * 0.01;
+    const attachLocalY = this.getAttachLocalY();
+    const effSpringRate = this.spec.springStiffness * tuning.springRateMult;
     const eqComp = THREE.MathUtils.clamp(
-      (this.spec.massKg * 9.81) / (4 * this.spec.suspensionTravel * this.spec.springStiffness),
-      0.25,
+      (this.spec.massKg * 9.81) / (4 * this.spec.suspensionTravel * effSpringRate),
+      0.22,
       0.72
     );
     const eqSpring = Math.max(0.18, this.spec.suspensionRest + lift - this.spec.suspensionTravel * eqComp);
@@ -424,7 +478,8 @@ export class VehiclePhysics {
   }
 
   public getAttachLocalY(): number {
-    const liftBonus = this.owned.upgrades.lift ? 0.06 : 0;
+    const tuning = this.getTuning();
+    const liftBonus = (this.owned.upgrades.lift ? 0.06 : 0) + tuning.rideHeightCm * 0.01;
     return this.spec.suspensionRest + liftBonus - 0.14;
   }
 
@@ -615,15 +670,34 @@ export class VehiclePhysics {
     this.speedKmh = fwdSpeed * 3.6;
     const absSpeed = Math.abs(fwdSpeed);
 
-    // 2. Механическая рулевая рейка с реальным усилением чувствительности к скорости
-    const speedFactor = 0.38 + 0.62 / (1 + absSpeed * 0.055);
+    const tuning = this.getTuning();
+    const stageOpt =
+      ENGINE_STAGE_OPTIONS.find((o) => o.id === tuning.engineStage) ?? ENGINE_STAGE_OPTIONS[0];
+    const tireOpt =
+      TIRE_COMPOUND_OPTIONS.find((o) => o.id === tuning.tireCompound) ?? TIRE_COMPOUND_OPTIONS[0];
+    const diffOpt =
+      DIFF_MODE_OPTIONS.find((o) => o.id === tuning.diffMode) ?? DIFF_MODE_OPTIONS[0];
+    const effRedline = this.spec.redlineRpm + stageOpt.redlineBonus;
+    const effFinalDrive = this.spec.finalDrive * tuning.finalDriveMult;
+    const effSpringStiffness = this.spec.springStiffness * tuning.springRateMult;
+    const effAntiRoll = this.spec.antiRollStiffness * (0.65 + tuning.springRateMult * 0.35);
+    const effCgHeight = Math.max(0.36, this.spec.cgHeight + tuning.rideHeightCm * 0.0085);
+    const effBrakeBias = tuning.brakeBiasFront;
+    const maxLockRad = THREE.MathUtils.degToRad(tuning.steeringLockDeg);
+
+    // 2. Адекватный угол поворота от скорости: полный выворот на парковке, плавное сужение на трассе
+    const speedKmhAbs = absSpeed * 3.6;
+    const speedFactor = 0.14 + 0.86 / (1 + Math.pow(speedKmhAbs / 38, 1.55));
+    const surfaceSteerAuth =
+      this.dominantSurface === 'ice' ? 0.88 : this.dominantSurface === 'asphalt' ? 1.0 : 0.94;
     const targetSteer = THREE.MathUtils.clamp(
-      -input.steer * this.spec.maxSteerAngle * speedFactor * input.steeringSensitivity,
-      -this.spec.maxSteerAngle,
-      this.spec.maxSteerAngle
+      -input.steer * maxLockRad * speedFactor * surfaceSteerAuth * input.steeringSensitivity,
+      -maxLockRad,
+      maxLockRad
     );
     const isReturning = Math.abs(targetSteer) < Math.abs(this.steerCurrent);
-    const steerMaxRate = (isReturning ? 9.5 : 7.2) * this.spec.steeringResponse;
+    const returnBoost = this.dominantSurface === 'asphalt' ? 1.15 : this.dominantSurface === 'ice' ? 0.72 : 0.95;
+    const steerMaxRate = (isReturning ? 9.8 * returnBoost : 6.8) * this.spec.steeringResponse;
     const maxSteerStep = steerMaxRate * dt;
     const steerDiff = targetSteer - this.steerCurrent;
     if (Math.abs(steerDiff) <= maxSteerStep) {
@@ -684,12 +758,12 @@ export class VehiclePhysics {
             0.1,
             Math.abs(
               this.spec.gearRatios[this.gear] *
-                this.spec.finalDrive *
+                effFinalDrive *
                 (this.lowRange ? this.spec.lowRangeRatio : 1)
             )
           );
           const gearMaxRoadSpeed =
-            (((this.spec.redlineRpm * Math.PI * 2) / 60) / curTotalRatio) *
+            (((effRedline * Math.PI * 2) / 60) / curTotalRatio) *
             this.spec.wheelRadius;
           const roadRpm =
             (absSpeed / this.spec.wheelRadius) * curTotalRatio * (60 / (Math.PI * 2));
@@ -697,8 +771,8 @@ export class VehiclePhysics {
           const canUpshift =
             this.gear < 5 &&
             effectiveThrottle > 0.12 &&
-            this.rpm > this.spec.redlineRpm * 0.84 &&
-            roadRpm > this.spec.redlineRpm * 0.7 &&
+            this.rpm > effRedline * 0.84 &&
+            roadRpm > effRedline * 0.7 &&
             absSpeed > gearMaxRoadSpeed * 0.66 &&
             this.maxSlip < 0.75;
 
@@ -708,7 +782,7 @@ export class VehiclePhysics {
             this.autoShiftTimer = 0.36;
             this.cb.onGearShift();
           } else if (
-            (roadRpm < this.spec.redlineRpm * 0.35 || absSpeed < 2.2) &&
+            (roadRpm < effRedline * 0.35 || absSpeed < 2.2) &&
             this.gear > 1
           ) {
             this.gear--;
@@ -727,7 +801,7 @@ export class VehiclePhysics {
         ? this.spec.gearRatios[0]
         : this.spec.gearRatios[this.gear];
     const totalRatio =
-      gearRatio * this.spec.finalDrive * (this.lowRange ? this.spec.lowRangeRatio : 1);
+      gearRatio * effFinalDrive * (this.lowRange ? this.spec.lowRangeRatio : 1);
 
     // Средняя угловая скорость ведущих колёс (определяет честную связь RPM с пробуксовкой!)
     let drivenOmegaSum = 0;
@@ -757,8 +831,8 @@ export class VehiclePhysics {
     }
     this.clutchEff = clutchPedal;
 
-    const hasTurbo = this.owned.upgrades.turbo;
-    const rpmNorm = THREE.MathUtils.clamp(this.rpm / this.spec.redlineRpm, 0, 1.08);
+    const hasTurbo = this.owned.upgrades.turbo || tuning.engineStage === 'turbo_sport';
+    const rpmNorm = THREE.MathUtils.clamp(this.rpm / effRedline, 0, 1.08);
     let baseCurve: number;
     if (this.spec.isDiesel) {
       baseCurve = 0.72 + 0.28 * Math.sin(Math.min(1, rpmNorm * 1.3) * Math.PI * 0.72);
@@ -773,10 +847,10 @@ export class VehiclePhysics {
 
     // Жёсткая мягкая отсечка на красной зоне — не даёт бесконечно крутить колёса на льду/снегу
     let revLimiter = 1.0;
-    if (this.rpm >= this.spec.redlineRpm * 1.02) {
+    if (this.rpm >= effRedline * 1.02) {
       revLimiter = 0.08;
-    } else if (this.rpm >= this.spec.redlineRpm * 0.985) {
-      const t = (this.rpm - this.spec.redlineRpm * 0.985) / (this.spec.redlineRpm * 0.035);
+    } else if (this.rpm >= effRedline * 0.985) {
+      const t = (this.rpm - effRedline * 0.985) / (effRedline * 0.035);
       revLimiter = 1.0 - 0.92 * t;
     }
 
@@ -784,7 +858,7 @@ export class VehiclePhysics {
       const boostTarget =
         hasTurbo && effectiveThrottle > 0.2 && this.rpm > 1800
           ? THREE.MathUtils.clamp(
-              ((this.rpm - 1800) / (this.spec.redlineRpm - 1800)) * effectiveThrottle * 1.2,
+              ((this.rpm - 1800) / (effRedline - 1800)) * effectiveThrottle * 1.2,
               0,
               1.2
             )
@@ -797,7 +871,7 @@ export class VehiclePhysics {
 
       if (this.gear === 0 || clutchPedal > 0.85 || this.shiftCooldown > 0) {
         const freeTarget =
-          this.spec.idleRpm + effectiveThrottle * (this.spec.redlineRpm - this.spec.idleRpm + 80);
+          this.spec.idleRpm + effectiveThrottle * (effRedline - this.spec.idleRpm + 80);
         this.rpm = THREE.MathUtils.lerp(this.rpm, freeTarget, 1 - Math.exp(-9.0 * dt));
       } else {
         // На трогании с места обороты сразу выходят в рабочую зону (~2200), дальше жёстко связаны с колесом
@@ -809,7 +883,7 @@ export class VehiclePhysics {
         const targetCoupled = Math.max(this.spec.idleRpm * 0.95, coupledRpm, launchFloor);
         this.rpm = THREE.MathUtils.lerp(
           this.rpm,
-          Math.min(this.spec.redlineRpm * 1.03, targetCoupled),
+          Math.min(effRedline * 1.03, targetCoupled),
           1 - Math.exp(-18.0 * dt)
         );
       }
@@ -820,9 +894,9 @@ export class VehiclePhysics {
 
     // Реальный КПД трансмиссии (~84% с учётом потерь в КПП и редукторе заднего моста)
     const drivetrainEfficiency = this.spec.isAwd ? 0.8 : 0.84;
-    const boostMult = hasTurbo ? 1 + this.turboBoost * 0.44 : 1.0;
+    const boostMult = this.owned.upgrades.turbo && tuning.engineStage !== 'turbo_sport' ? 1 + this.turboBoost * 0.36 : 1.0;
     const engineTorque = this.engineRunning
-      ? this.spec.peakTorqueNm * baseCurve * boostMult * revLimiter * effectiveThrottle
+      ? this.spec.peakTorqueNm * stageOpt.torqueMult * baseCurve * boostMult * revLimiter * effectiveThrottle
       : 0;
     const clutchEngage = 1 - Math.min(1, clutchPedal);
     const totalWheelTorque =
@@ -834,8 +908,8 @@ export class VehiclePhysics {
     _forceSum.set(0, -totalMass * 9.81, 0);
     _torqueSum.set(0, 0, 0);
 
-    const liftBonus = this.owned.upgrades.lift ? 0.06 : 0;
-    const restLen = this.spec.suspensionRest + liftBonus;
+    const liftBonus = (this.owned.upgrades.lift ? 0.06 : 0) + tuning.rideHeightCm * 0.01;
+    const restLen = Math.max(0.22, this.spec.suspensionRest + liftBonus);
     const chainMult = this.chainsEquipped ? 1.32 : 1.0;
     const liftGripBonus = this.owned.upgrades.lift ? 1.08 : 1.0;
     const studsBonus = this.owned.upgrades.studs ? 1.42 : 1.0;
@@ -861,7 +935,22 @@ export class VehiclePhysics {
     for (let i = 0; i < 4; i++) {
       const w = this.wheels[i];
       const prevComp = w.compression;
-      w.steerAngle = w.isFront ? this.steerCurrent : 0;
+      // Геометрия Аккермана: внутреннее переднее колесо поворачивает чуть круче внешнего
+      if (w.isFront) {
+        const absSteer = Math.abs(this.steerCurrent);
+        if (absSteer > 0.005) {
+          const turnSign = Math.sign(this.steerCurrent);
+          const turnRadius = this.spec.wheelBase / Math.tan(absSteer);
+          const halfT = this.spec.trackWidth * 0.5;
+          const isInner = (turnSign > 0 && w.isLeft) || (turnSign < 0 && !w.isLeft);
+          const effR = Math.max(0.9, isInner ? turnRadius - halfT : turnRadius + halfT);
+          w.steerAngle = turnSign * Math.atan(this.spec.wheelBase / effR);
+        } else {
+          w.steerAngle = 0;
+        }
+      } else {
+        w.steerAngle = 0;
+      }
 
       // Точка крепления стойки в мировом пространстве
       const attachLocalY = restLen - 0.14;
@@ -901,7 +990,19 @@ export class VehiclePhysics {
       if (this.spec.isAwd) {
         torqueShare = this.diffLock ? 0.25 : w.isFront ? 0.2 : 0.3;
       } else {
-        torqueShare = w.isFront ? 0 : 0.5;
+        if (w.isFront) {
+          torqueShare = 0;
+        } else if (diffOpt.id === 'welded') {
+          // Заварка: жёсткий момент 50/50 на оба задних колеса (провоцирует боковой срыв на газе в повороте)
+          torqueShare = 0.5;
+        } else if (diffOpt.id === 'lsd') {
+          torqueShare = 0.5;
+        } else {
+          // Свободный дифференциал чуть разгружает внутреннее буксующее колесо
+          const turnSign = Math.sign(this.steerCurrent);
+          const isInner = (turnSign > 0 && w.isLeft) || (turnSign < 0 && !w.isLeft);
+          torqueShare = Math.abs(this.steerCurrent) > 0.08 ? (isInner ? 0.44 : 0.56) : 0.5;
+        }
       }
       const wheelDriveTorque = totalWheelTorque * torqueShare;
 
@@ -934,7 +1035,7 @@ export class VehiclePhysics {
         const compVel = THREE.MathUtils.clamp(rawCompVel, -6.5, 6.5);
 
         // Гарантированный минимум демпфирования относительно критического для любой машины
-        const cCrit = 2 * Math.sqrt(this.spec.springStiffness * (totalMass * 0.25));
+        const cCrit = 2 * Math.sqrt(effSpringStiffness * (totalMass * 0.25));
         const effCompDamp = Math.max(this.spec.compressionDamping, cCrit * 0.65);
         const effRebDamp = Math.max(this.spec.reboundDamping, cCrit * 0.92);
         const damp = compVel >= 0 ? effCompDamp : effRebDamp;
@@ -943,7 +1044,7 @@ export class VehiclePhysics {
         const bumpStop =
           comp > 0.85 && compVel >= -0.25 ? (comp - 0.85) * 9500 : 0;
         const springF =
-          comp * this.spec.suspensionTravel * this.spec.springStiffness +
+          comp * this.spec.suspensionTravel * effSpringStiffness +
           compVel * this.spec.suspensionTravel * damp +
           bumpStop;
         const normalLoad = Math.max(0, Math.min(totalMass * 6.5, springF));
@@ -973,9 +1074,19 @@ export class VehiclePhysics {
         const vLong = _velAtWheel.dot(_wFwd);
         const vLat = _velAtWheel.dot(_wRight);
 
-        // Коэффициент сцепления поверхности (учитывает шипы, цепи, давление и сезон)
+        // Коэффициент сцепления поверхности (учитывает состав резины, шипы, цепи, развал, давление и сезон)
         const sPhys = SURFACE_PHYSICS[surfInfo.surface];
-        let surfMu = sPhys.mu * this.spec.baseGrip * liftGripBonus * seasonGripMult;
+        const tireSurfaceMult =
+          surfInfo.surface === 'asphalt'
+            ? tireOpt.asphaltMult
+            : surfInfo.surface === 'ice'
+            ? tireOpt.iceMult
+            : surfInfo.surface === 'gravel'
+            ? tireOpt.gravelMult
+            : tireOpt.snowMult;
+        const absCamber = Math.abs(w.isFront ? tuning.frontCamberDeg : tuning.rearCamberDeg);
+        const camberLatBonus = 1 + Math.min(absCamber, 4.5) * 0.022 - Math.max(0, absCamber - 5.5) * 0.025;
+        let surfMu = sPhys.mu * this.spec.baseGrip * liftGripBonus * seasonGripMult * tireSurfaceMult;
         if (surfInfo.surface === 'ice') {
           surfMu *= chainMult * studsBonus * (season === 'autumn' ? 1.65 : season === 'thaw' ? 0.88 : 1.0);
         } else if (surfInfo.surface === 'deep_snow') {
@@ -991,9 +1102,7 @@ export class VehiclePhysics {
           effectiveBrake > 0.45 && absSpeed > 4.0 && !isRearHandbrake
             ? 0.9 + 0.1 * Math.sin(performance.now() * 0.04 + i * 1.4)
             : 1.0;
-        const axleShare = w.isFront
-          ? this.spec.frontBrakeBias * 0.5
-          : (1 - this.spec.frontBrakeBias) * 0.5;
+        const axleShare = w.isFront ? effBrakeBias * 0.5 : (1 - effBrakeBias) * 0.5;
         const brakeForceMax = isRearHandbrake
           ? this.spec.brakeForceN * 0.42
           : effectiveBrake * this.spec.brakeForceN * axleShare * absPulse;
@@ -1016,24 +1125,23 @@ export class VehiclePhysics {
         const slipDenom = Math.max(Math.abs(vLong), Math.abs(wheelSpeed), 1.4);
         let rawSlipRatio = THREE.MathUtils.clamp((wheelSpeed - vLong) / slipDenom, -2.5, 2.5);
 
-        // Поперечная сила (кривая бокового увода Pacejka)
+        // Поперечная сила (реалистично разный увод и срыв на льду vs асфальте!)
         const slipAngle = Math.atan2(vLat, Math.abs(vLong) + 0.75);
-        const cornerStiff =
-          surfInfo.surface === 'ice'
-            ? 2.1
-            : surfInfo.surface === 'deep_snow'
-            ? 3.4
-            : surfInfo.surface === 'packed_snow'
-            ? 4.6
-            : surfInfo.surface === 'asphalt'
-            ? 7.4
-            : 6.2;
         const handbrakeLatKill = isRearHandbrake ? 0.16 : 1.0;
+        const weldedDriftEase =
+          !w.isFront && diffOpt.id === 'welded' && effectiveThrottle > 0.35 && Math.abs(this.steerCurrent) > 0.06
+            ? 0.78
+            : !w.isFront && diffOpt.id === 'lsd' && effectiveThrottle > 0.55 && Math.abs(this.steerCurrent) > 0.1
+            ? 0.9
+            : 1.0;
+        const latCurve = evalLatSlipCurve(Math.abs(slipAngle), surfInfo.surface, tireOpt.stiffMult);
         let fLat =
-          -Math.sin(Math.min(1.52, Math.abs(slipAngle) * cornerStiff)) *
+          -latCurve *
           Math.sign(slipAngle) *
           maxGrip *
-          handbrakeLatKill;
+          camberLatBonus *
+          handbrakeLatKill *
+          weldedDriftEase;
 
         // Доступный продольный запас сцепления с учётом бокового увода
         const availLong = Math.sqrt(Math.max(0, maxGrip * maxGrip - fLat * fLat));
@@ -1108,7 +1216,7 @@ export class VehiclePhysics {
         const fRoll = -rrSpeedRamp * normalLoad * sPhys.rollingResist * tireResist;
         // Предохранитель от ухода угловой скорости за абсурдные обороты
         const maxOmega = Math.abs(totalRatio) > 0.1
-          ? ((this.spec.redlineRpm * 1.08) * (Math.PI * 2) / 60) / Math.abs(totalRatio)
+          ? ((effRedline * 1.08) * (Math.PI * 2) / 60) / Math.abs(totalRatio)
           : 220;
         const omegaCap = isDriven && this.gear !== 0 ? Math.max(maxOmega, Math.abs(groundOmega) + 20) : 220;
         w.omega = THREE.MathUtils.clamp(w.omega, -omegaCap, omegaCap);
@@ -1124,7 +1232,7 @@ export class VehiclePhysics {
         _forceSum.addScaledVector(_wFwd, totalFLong);
         _forceSum.addScaledVector(_wRight, fLat);
 
-        const armY = -(this.spec.cgHeight + cargoMass * 0.0011) * (0.94 + comp * 0.1);
+        const armY = -(effCgHeight + cargoMass * 0.0011) * (0.94 + comp * 0.1);
         _v.set(
           _wFwd.x * totalFLong + _wRight.x * fLat,
           _wFwd.y * totalFLong + _wRight.y * fLat,
@@ -1169,7 +1277,7 @@ export class VehiclePhysics {
       // Add restoring roll torque around forward axis
       _torqueSum.addScaledVector(
         _fwd,
-        -(wL.compression - wR.compression) * this.spec.antiRollStiffness * 0.9
+        -(wL.compression - wR.compression) * effAntiRoll * 0.9
       );
     };
     applyAntiRoll(0, 1);
@@ -1534,6 +1642,36 @@ export class VehiclePhysics {
           }
         }
       }
+    }
+  }
+
+  /**
+   * Внешний импульс от столкновения с машиной другого игрока (локальный расчёт или серверная коррекция).
+   */
+  public applyExternalImpulse(
+    dvx: number,
+    dvz: number,
+    dYaw: number,
+    pushX: number,
+    pushZ: number,
+    impactSpeed: number,
+    nx: number,
+    nz: number
+  ): void {
+    const safePushX = Math.max(-0.8, Math.min(0.8, pushX));
+    const safePushZ = Math.max(-0.8, Math.min(0.8, pushZ));
+    this.pos.x += safePushX;
+    this.pos.z += safePushZ;
+
+    const maxDv = 26;
+    this.vel.x += Math.max(-maxDv, Math.min(maxDv, dvx));
+    this.vel.z += Math.max(-maxDv, Math.min(maxDv, dvz));
+    this.angVel.y += Math.max(-3.2, Math.min(3.2, dYaw));
+
+    if (impactSpeed > 1.8 && this.lastImpactCooldown <= 0) {
+      _invQ.copy(this.quat).invert();
+      _localImpact.set(-nx * 0.9, 0.25, -nz * 1.4).applyQuaternion(_invQ);
+      this.registerImpact(Math.min(1, impactSpeed / 14), _localImpact, _localImpact.z > 0.3);
     }
   }
 

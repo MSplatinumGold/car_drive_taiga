@@ -1,0 +1,593 @@
+import express from 'express';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  clampNum,
+  MP_COLLISION_COOLDOWN_MS,
+  MP_DEFAULT_ROOM,
+  MP_MAX_MSG_BYTES,
+  MP_MAX_PLAYERS,
+  MP_TICK_HZ,
+  MP_WS_PATH,
+  resolveCarPairCollision,
+  sanitizeColor,
+  sanitizeNickname,
+  sanitizeRoomCode,
+  sanitizeTuning,
+  sanitizeUpgrades,
+  sanitizeVehicleId,
+  sanitizeWorldMode,
+  type ClientToServerMsg,
+  type MpCarState,
+  type MpPlayerProfile,
+  type MpRoomInfo,
+  type MpServerInfoResponse,
+  type ServerToClientMsg,
+} from './src/shared/multiplayerProtocol';
+import type { WorldModeId } from './src/game/worldSchema';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+interface ConnectedPlayer {
+  id: string;
+  ws: WebSocket;
+  roomCode: string | null;
+  profile: MpPlayerProfile;
+  state: MpCarState | null;
+  lastStateAt: number;
+  lastSeenAt: number;
+  msgWindowStart: number;
+  msgCount: number;
+  profileCount: number;
+}
+
+interface RoomState {
+  code: string;
+  worldMode: WorldModeId;
+  collisionsEnabled: boolean;
+  hostId: string | null;
+  players: Map<string, ConnectedPlayer>;
+  pairCooldowns: Map<string, number>;
+}
+
+const playersById = new Map<string, ConnectedPlayer>();
+const rooms = new Map<string, RoomState>();
+let nextPlayerSeq = 1;
+
+function getOrCreateRoom(code: string, worldMode: WorldModeId): RoomState {
+  let room = rooms.get(code);
+  if (!room) {
+    room = {
+      code,
+      worldMode,
+      collisionsEnabled: true,
+      hostId: null,
+      players: new Map(),
+      pairCooldowns: new Map(),
+    };
+    rooms.set(code, room);
+  }
+  return room;
+}
+
+function getRoomInfo(room: RoomState): MpRoomInfo {
+  const host = room.hostId ? room.players.get(room.hostId) : undefined;
+  return {
+    code: room.code,
+    worldMode: room.worldMode,
+    collisionsEnabled: room.collisionsEnabled,
+    playerCount: room.players.size,
+    maxPlayers: MP_MAX_PLAYERS,
+    hostName: host ? host.profile.name : null,
+  };
+}
+
+function getLanUrls(port: number): string[] {
+  const urls: string[] = [];
+  try {
+    const nets = os.networkInterfaces();
+    for (const iface of Object.values(nets)) {
+      if (!iface) continue;
+      for (const addr of iface) {
+        if (addr.family === 'IPv4' && !addr.internal) {
+          urls.push(`http://${addr.address}:${port}`);
+        }
+      }
+    }
+  } catch {
+    // В изолированных контейнерах перечисление интерфейсов может быть ограничено
+  }
+  return urls;
+}
+
+function sendJson(ws: WebSocket, msg: ServerToClientMsg): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+function broadcastRoom(room: RoomState, msg: ServerToClientMsg, excludeId?: string): void {
+  const payload = JSON.stringify(msg);
+  for (const p of room.players.values()) {
+    if (excludeId && p.id === excludeId) continue;
+    if (p.ws.readyState === WebSocket.OPEN) {
+      p.ws.send(payload);
+    }
+  }
+}
+
+function sanitizeIncomingState(id: string, raw: Record<string, unknown>, prev: MpCarState | null): MpCarState | null {
+  const x = clampNum(raw.x, -3000, 25000, NaN);
+  const y = clampNum(raw.y, -80, 400, NaN);
+  const z = clampNum(raw.z, -3500, 3500, NaN);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return prev;
+
+  let qx = clampNum(raw.qx, -1.1, 1.1, 0);
+  let qy = clampNum(raw.qy, -1.1, 1.1, 0);
+  let qz = clampNum(raw.qz, -1.1, 1.1, 0);
+  let qw = clampNum(raw.qw, -1.1, 1.1, 1);
+  const qLen = Math.hypot(qx, qy, qz, qw);
+  if (qLen < 1e-3) {
+    qx = 0; qy = 0; qz = 0; qw = 1;
+  } else {
+    qx /= qLen; qy /= qLen; qz /= qLen; qw /= qLen;
+  }
+
+  let tqx = clampNum(raw.trailerQx, -1.1, 1.1, 0);
+  let tqy = clampNum(raw.trailerQy, -1.1, 1.1, 0);
+  let tqz = clampNum(raw.trailerQz, -1.1, 1.1, 0);
+  let tqw = clampNum(raw.trailerQw, -1.1, 1.1, 1);
+  const tqLen = Math.hypot(tqx, tqy, tqz, tqw);
+  if (tqLen < 1e-3) {
+    tqx = 0; tqy = 0; tqz = 0; tqw = 1;
+  } else {
+    tqx /= tqLen; tqy /= tqLen; tqz /= tqLen; tqw /= tqLen;
+  }
+
+  const lm = clampNum(raw.lightMode, 0, 2, 0);
+  const lightMode = (lm >= 2 ? 2 : lm >= 1 ? 1 : 0) as 0 | 1 | 2;
+
+  return {
+    id,
+    x,
+    y,
+    z,
+    qx,
+    qy,
+    qz,
+    qw,
+    vx: clampNum(raw.vx, -90, 90, 0),
+    vy: clampNum(raw.vy, -60, 60, 0),
+    vz: clampNum(raw.vz, -90, 90, 0),
+    angVelY: clampNum(raw.angVelY, -10, 10, 0),
+    speedKmh: clampNum(raw.speedKmh, -180, 260, 0),
+    steerAngle: clampNum(raw.steerAngle, -1.1, 1.1, 0),
+    rpm: clampNum(raw.rpm, 0, 10000, 900),
+    gear: Math.round(clampNum(raw.gear, -1, 6, 0)),
+    braking: raw.braking === true,
+    reversing: raw.reversing === true,
+    lightMode,
+    chainsEquipped: raw.chainsEquipped === true,
+    trailerAttached: raw.trailerAttached === true,
+    trailerX: clampNum(raw.trailerX, -3000, 25000, x),
+    trailerY: clampNum(raw.trailerY, -80, 400, y),
+    trailerZ: clampNum(raw.trailerZ, -3500, 3500, z),
+    trailerQx: tqx,
+    trailerQy: tqy,
+    trailerQz: tqz,
+    trailerQw: tqw,
+    t: Date.now(),
+  };
+}
+
+function removePlayerFromRoom(player: ConnectedPlayer): void {
+  if (!player.roomCode) return;
+  const room = rooms.get(player.roomCode);
+  player.roomCode = null;
+  if (!room) return;
+  room.players.delete(player.id);
+
+  if (room.players.size === 0) {
+    if (room.code !== MP_DEFAULT_ROOM) {
+      rooms.delete(room.code);
+    } else {
+      room.hostId = null;
+      room.pairCooldowns.clear();
+    }
+    return;
+  }
+
+  if (room.hostId === player.id) {
+    const next = room.players.values().next().value;
+    room.hostId = next ? next.id : null;
+    for (const p of room.players.values()) {
+      p.profile.isHost = p.id === room.hostId;
+    }
+  }
+
+  broadcastRoom(room, {
+    type: 'player:left',
+    playerId: player.id,
+    hostId: room.hostId,
+  });
+  broadcastRoom(room, {
+    type: 'room:players',
+    room: getRoomInfo(room),
+    players: Array.from(room.players.values()).map((p) => p.profile),
+  });
+}
+
+function handleMessage(player: ConnectedPlayer, rawText: string): void {
+  const now = Date.now();
+  player.lastSeenAt = now;
+
+  // Защита от спама сообщениями по сокету
+  if (now - player.msgWindowStart >= 1000) {
+    player.msgWindowStart = now;
+    player.msgCount = 0;
+    player.profileCount = 0;
+  }
+  player.msgCount++;
+  if (player.msgCount > 60) {
+    return;
+  }
+
+  let parsed: ClientToServerMsg;
+  try {
+    parsed = JSON.parse(rawText) as ClientToServerMsg;
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') return;
+
+  if (parsed.type === 'ping') {
+    const clientTs = clampNum(parsed.clientTs, 0, Number.MAX_SAFE_INTEGER, now);
+    sendJson(player.ws, { type: 'pong', clientTs, serverTs: now });
+    return;
+  }
+
+  if (parsed.type === 'join') {
+    const code = sanitizeRoomCode(parsed.roomCode);
+    const reqWorld = sanitizeWorldMode(parsed.worldMode);
+
+    if (player.roomCode) {
+      removePlayerFromRoom(player);
+    }
+
+    const room = getOrCreateRoom(code, reqWorld);
+    if (room.players.size >= MP_MAX_PLAYERS) {
+      sendJson(player.ws, {
+        type: 'error',
+        code: 'room_full',
+        message: `Комната заполнена (максимум ${MP_MAX_PLAYERS} игроков).`,
+      });
+      return;
+    }
+
+    const srcProf = parsed.profile && typeof parsed.profile === 'object' ? parsed.profile : {};
+    const isHost = room.players.size === 0 || room.hostId === null;
+    if (isHost) {
+      room.hostId = player.id;
+      room.worldMode = reqWorld;
+    }
+
+    player.roomCode = code;
+    player.profile = {
+      id: player.id,
+      name: sanitizeNickname((srcProf as Record<string, unknown>).name, `Игрок ${player.id.slice(1)}`),
+      vehicleId: sanitizeVehicleId((srcProf as Record<string, unknown>).vehicleId),
+      color: sanitizeColor((srcProf as Record<string, unknown>).color),
+      upgrades: sanitizeUpgrades((srcProf as Record<string, unknown>).upgrades),
+      tuning: sanitizeTuning((srcProf as Record<string, unknown>).tuning),
+      isHost,
+      pingMs: 0,
+    };
+    player.state = null;
+    room.players.set(player.id, player);
+
+    const playersList = Array.from(room.players.values()).map((p) => p.profile);
+    const statesList = Array.from(room.players.values())
+      .map((p) => p.state)
+      .filter((s): s is MpCarState => s !== null);
+
+    sendJson(player.ws, {
+      type: 'welcome',
+      playerId: player.id,
+      room: getRoomInfo(room),
+      players: playersList,
+      states: statesList,
+      serverTs: now,
+    });
+
+    broadcastRoom(room, { type: 'player:joined', player: player.profile }, player.id);
+    broadcastRoom(room, {
+      type: 'room:players',
+      room: getRoomInfo(room),
+      players: playersList,
+    });
+    return;
+  }
+
+  if (!player.roomCode) return;
+  const room = rooms.get(player.roomCode);
+  if (!room) return;
+
+  if (parsed.type === 'profile') {
+    player.profileCount++;
+    if (player.profileCount > 12) return;
+    const srcProf = parsed.profile && typeof parsed.profile === 'object' ? parsed.profile : {};
+    player.profile = {
+      ...player.profile,
+      name: sanitizeNickname((srcProf as Record<string, unknown>).name, player.profile.name),
+      vehicleId: sanitizeVehicleId((srcProf as Record<string, unknown>).vehicleId),
+      color: sanitizeColor((srcProf as Record<string, unknown>).color, player.profile.color),
+      upgrades: sanitizeUpgrades((srcProf as Record<string, unknown>).upgrades),
+      tuning: sanitizeTuning((srcProf as Record<string, unknown>).tuning),
+      isHost: room.hostId === player.id,
+    };
+    broadcastRoom(room, { type: 'player:profile', player: player.profile });
+    return;
+  }
+
+  if (parsed.type === 'room:settings') {
+    // Менять карту и коллизии комнаты может только её хост
+    if (room.hostId !== player.id) return;
+    if (parsed.worldMode !== undefined) {
+      room.worldMode = sanitizeWorldMode(parsed.worldMode);
+    }
+    if (typeof parsed.collisionsEnabled === 'boolean') {
+      room.collisionsEnabled = parsed.collisionsEnabled;
+    }
+    broadcastRoom(room, {
+      type: 'room:players',
+      room: getRoomInfo(room),
+      players: Array.from(room.players.values()).map((p) => p.profile),
+    });
+    return;
+  }
+
+  if (parsed.type === 'state') {
+    if (!parsed.state || typeof parsed.state !== 'object') return;
+    const nextState = sanitizeIncomingState(player.id, parsed.state as unknown as Record<string, unknown>, player.state);
+    if (nextState) {
+      player.state = nextState;
+      player.lastStateAt = now;
+    }
+  }
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '32kb' }));
+
+  app.get('/api/mp/health', (_req, res) => {
+    res.json({
+      ok: true,
+      players: playersById.size,
+      maxPlayers: MP_MAX_PLAYERS,
+      rooms: rooms.size,
+    });
+  });
+
+  app.get('/api/mp/info', (_req, res) => {
+    const roomList: MpRoomInfo[] = Array.from(rooms.values())
+      .filter((r) => r.players.size > 0 || r.code === MP_DEFAULT_ROOM)
+      .map(getRoomInfo)
+      .sort((a, b) => {
+        if (b.playerCount !== a.playerCount) return b.playerCount - a.playerCount;
+        return a.code.localeCompare(b.code);
+      });
+    const payload: MpServerInfoResponse = {
+      maxPlayers: MP_MAX_PLAYERS,
+      activePlayers: playersById.size,
+      rooms: roomList,
+      lanUrls: getLanUrls(PORT),
+      port: PORT,
+    };
+    res.json(payload);
+  });
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({
+    server,
+    path: MP_WS_PATH,
+    maxPayload: MP_MAX_MSG_BYTES,
+  });
+
+  wss.on('connection', (ws) => {
+    // Жёсткий глобальный лимит сервера: максимум 10 игроков одновременно
+    if (playersById.size >= MP_MAX_PLAYERS) {
+      sendJson(ws, {
+        type: 'error',
+        code: 'server_full',
+        message: `Сервер заполнен (максимум ${MP_MAX_PLAYERS} игроков).`,
+      });
+      ws.close(1013, 'server_full');
+      return;
+    }
+
+    const id = `p${nextPlayerSeq++}`;
+    const now = Date.now();
+    const player: ConnectedPlayer = {
+      id,
+      ws,
+      roomCode: null,
+      profile: {
+        id,
+        name: `Игрок ${id.slice(1)}`,
+        vehicleId: 'zhiguli',
+        color: '#b91c1c',
+        upgrades: sanitizeUpgrades({}),
+        tuning: sanitizeTuning({}),
+        isHost: false,
+        pingMs: 0,
+      },
+      state: null,
+      lastStateAt: 0,
+      lastSeenAt: now,
+      msgWindowStart: now,
+      msgCount: 0,
+      profileCount: 0,
+    };
+    playersById.set(id, player);
+
+    ws.on('message', (data) => {
+      handleMessage(player, data.toString());
+    });
+
+    ws.on('close', () => {
+      removePlayerFromRoom(player);
+      playersById.delete(id);
+    });
+
+    ws.on('error', () => {
+      removePlayerFromRoom(player);
+      playersById.delete(id);
+    });
+  });
+
+  // 20 Гц рассылка позиций + серверная арбитрация столкновений машин
+  setInterval(() => {
+    const now = Date.now();
+
+    // Чистим «зависшие» сокеты, если клиент не подаёт признаков жизни > 25 с
+    for (const p of Array.from(playersById.values())) {
+      if (now - p.lastSeenAt > 25000) {
+        try {
+          p.ws.terminate();
+        } catch {
+          // ignore
+        }
+        removePlayerFromRoom(p);
+        playersById.delete(p.id);
+      }
+    }
+
+    for (const room of rooms.values()) {
+      if (room.players.size === 0) continue;
+      const activePlayers = Array.from(room.players.values());
+      const states: MpCarState[] = [];
+      for (const p of activePlayers) {
+        if (p.state) states.push(p.state);
+      }
+
+      if (states.length > 0) {
+        broadcastRoom(room, {
+          type: 'state:batch',
+          states,
+          serverTs: now,
+        });
+      }
+
+      if (room.collisionsEnabled && activePlayers.length >= 2) {
+        for (let i = 0; i < activePlayers.length; i++) {
+          const pa = activePlayers[i];
+          if (!pa.state) continue;
+          for (let j = i + 1; j < activePlayers.length; j++) {
+            const pb = activePlayers[j];
+            if (!pb.state) continue;
+            const pairKey = pa.id < pb.id ? `${pa.id}:${pb.id}` : `${pb.id}:${pa.id}`;
+            const lastCol = room.pairCooldowns.get(pairKey) ?? 0;
+            if (now - lastCol < MP_COLLISION_COOLDOWN_MS) continue;
+
+            const col = resolveCarPairCollision(
+              {
+                id: pa.id,
+                x: pa.state.x,
+                y: pa.state.y,
+                z: pa.state.z,
+                qx: pa.state.qx,
+                qy: pa.state.qy,
+                qz: pa.state.qz,
+                qw: pa.state.qw,
+                vx: pa.state.vx,
+                vz: pa.state.vz,
+                vehicleId: pa.profile.vehicleId,
+              },
+              {
+                id: pb.id,
+                x: pb.state.x,
+                y: pb.state.y,
+                z: pb.state.z,
+                qx: pb.state.qx,
+                qy: pb.state.qy,
+                qz: pb.state.qz,
+                qw: pb.state.qw,
+                vx: pb.state.vx,
+                vz: pb.state.vz,
+                vehicleId: pb.profile.vehicleId,
+              }
+            );
+
+            if (col) {
+              room.pairCooldowns.set(pairKey, now);
+              broadcastRoom(room, {
+                type: 'collision:impulse',
+                collision: {
+                  aId: pa.id,
+                  bId: pb.id,
+                  nx: col.nx,
+                  nz: col.nz,
+                  dvAx: col.dvAx,
+                  dvAz: col.dvAz,
+                  dYawA: col.dYawA,
+                  dvBx: col.dvBx,
+                  dvBz: col.dvBz,
+                  dYawB: col.dYawB,
+                  pushA: col.pushA,
+                  pushB: col.pushB,
+                  impactSpeed: col.impactSpeed,
+                  t: now,
+                },
+              });
+            }
+          }
+        }
+      }
+    }
+  }, Math.round(1000 / MP_TICK_HZ));
+
+  // Дефолтная публичная комната создаётся заранее для быстрого входа
+  getOrCreateRoom(MP_DEFAULT_ROOM, 'russia_corridor');
+
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get(/^(?!\/api\/|\/ws).*/, (_req, res) => {
+      const indexFile = path.resolve(distDir, 'index.html');
+      if (!indexFile.startsWith(distDir + path.sep)) {
+        res.status(403).end();
+        return;
+      }
+      res.sendFile(indexFile);
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    const lan = getLanUrls(PORT);
+    console.log(`[MP] Сервер запущен на http://localhost:${PORT} (ws: ${MP_WS_PATH}, макс. ${MP_MAX_PLAYERS} игроков)`);
+    if (lan.length > 0) {
+      console.log(`[MP] Локальная сеть (LAN): ${lan.join(', ')}`);
+    }
+  });
+}
+
+startServer().catch((err) => {
+  console.error('[MP] Ошибка запуска сервера:', err);
+  process.exit(1);
+});

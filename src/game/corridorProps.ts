@@ -31,6 +31,7 @@ interface InstanceRec {
   y: number;
   z: number;
   rotY: number;
+  rotX?: number;
   sx: number;
   sy: number;
   sz: number;
@@ -40,10 +41,14 @@ interface ChunkPropSet {
   spruce: InstanceRec[];
   pine: InstanceRec[];
   birch: InstanceRec[];
+  bushes: InstanceRec[];
   guardrails: InstanceRec[];
+  guardrailPosts: InstanceRec[];
   powerPoles: InstanceRec[];
+  wires: InstanceRec[];
   lamps: InstanceRec[];
   kmPosts: InstanceRec[];
+  delineators: InstanceRec[];
 }
 
 function hash2i(a: number, b: number): number {
@@ -266,12 +271,17 @@ export class CorridorPropsSystem {
   private lastCenterCz = Number.NaN;
   private lastOriginX = Number.NaN;
   private lastOriginZ = Number.NaN;
+  private readonly drivewaySegs: Array<{ x0: number; z0: number; x1: number; z1: number }> = [];
 
-  private readonly maxTreesPerSpecies = 1400;
-  private readonly maxGuardrails = 1200;
+  private readonly maxTreesPerSpecies = 1800;
+  private readonly maxBushes = 1800;
+  private readonly maxGuardrails = 1400;
+  private readonly maxGuardrailPosts = 2800;
   private readonly maxPoles = 600;
-  private readonly maxLamps = 400;
+  private readonly maxWires = 600;
+  private readonly maxLamps = 500;
   private readonly maxKmPosts = 500;
+  private readonly maxDelineators = 1600;
 
   private spruceTrunkIM: THREE.InstancedMesh;
   private spruceCrownIM: THREE.InstancedMesh;
@@ -279,17 +289,22 @@ export class CorridorPropsSystem {
   private pineCrownIM: THREE.InstancedMesh;
   private birchTrunkIM: THREE.InstancedMesh;
   private birchCrownIM: THREE.InstancedMesh;
+  private bushIM: THREE.InstancedMesh;
   private guardrailIM: THREE.InstancedMesh;
+  private guardrailPostIM: THREE.InstancedMesh;
   private powerPoleIM: THREE.InstancedMesh;
   private crossarmIM: THREE.InstancedMesh;
+  private wireIM: THREE.InstancedMesh;
   private lampPoleIM: THREE.InstancedMesh;
   private lampBulbIM: THREE.InstancedMesh;
   private kmPostIM: THREE.InstancedMesh;
   private kmCapIM: THREE.InstancedMesh;
+  private delineatorIM: THREE.InstancedMesh;
 
   private spruceCrownMat: THREE.MeshLambertMaterial;
   private pineCrownMat: THREE.MeshLambertMaterial;
   private birchCrownMat: THREE.MeshLambertMaterial;
+  private bushMat: THREE.MeshLambertMaterial;
 
   private readonly _dummy = new THREE.Object3D();
 
@@ -323,28 +338,36 @@ export class CorridorPropsSystem {
     // 3. Придорожные объекты POI (отели, АЗС, кафе, гаражи, деревня, смотровая, порт)
     this.buildPois();
 
-    // 4. Общие InstancedMesh-пулы для леса и придорожных мелочей (всего ~13 draw calls!)
+    // 4. Общие InstancedMesh-пулы для леса и придорожных объектов (~17 draw calls на весь коридор)
     const trunkDarkMat = new THREE.MeshLambertMaterial({ color: 0x4b3828 });
     const trunkBirchMat = new THREE.MeshLambertMaterial({ color: 0xd8dce0 });
     this.spruceCrownMat = new THREE.MeshLambertMaterial({ color: 0x264a38 });
     this.pineCrownMat = new THREE.MeshLambertMaterial({ color: 0x2d5434 });
     this.birchCrownMat = new THREE.MeshLambertMaterial({ color: 0x6c7c48 });
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x8b95a1, roughness: 0.5, metalness: 0.45 });
+    this.bushMat = new THREE.MeshLambertMaterial({ color: 0x4a5f42 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xa6b0bc, roughness: 0.46, metalness: 0.55 });
+    const railPostMat = new THREE.MeshLambertMaterial({ color: 0x5c6672 });
     const poleMat = new THREE.MeshLambertMaterial({ color: 0x5c4738 });
+    const wireMat = new THREE.MeshBasicMaterial({ color: 0x1e252e });
     const lampMetalMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
     const kmWhiteMat = new THREE.MeshLambertMaterial({ color: 0xe5e7eb });
     const kmRedMat = new THREE.MeshLambertMaterial({ color: 0xdc2626 });
+    const delineatorMat = new THREE.MeshLambertMaterial({ color: 0x8d6e4f });
     this.ownedMaterials.push(
       trunkDarkMat,
       trunkBirchMat,
       this.spruceCrownMat,
       this.pineCrownMat,
       this.birchCrownMat,
+      this.bushMat,
       railMat,
+      railPostMat,
       poleMat,
+      wireMat,
       lampMetalMat,
       kmWhiteMat,
-      kmRedMat
+      kmRedMat,
+      delineatorMat
     );
 
     const spruceTrunkGeo = new THREE.CylinderGeometry(0.14, 0.28, 3.8, 5);
@@ -376,13 +399,25 @@ export class CorridorPropsSystem {
     br2.translate(-0.35, 8.8, 0.2);
     const birchCrownGeo = mergeSimpleGeos([br1, br2]);
 
-    const guardrailGeo = new THREE.BoxGeometry(0.24, 0.62, 6.2);
-    guardrailGeo.translate(0, 0.56, 0);
+    const bush1 = new THREE.DodecahedronGeometry(0.95, 0);
+    bush1.scale(1.25, 0.72, 1.15);
+    bush1.translate(0, 0.55, 0);
+    const bush2 = new THREE.DodecahedronGeometry(0.68, 0);
+    bush2.scale(1.1, 0.65, 1.0);
+    bush2.translate(0.55, 0.42, 0.35);
+    const bushGeo = mergeSimpleGeos([bush1, bush2]);
+
+    // Тонкий металлический профиль отбойника W-образного сечения (длина = 1.0, масштабируется по сегменту)
+    const guardrailGeo = new THREE.BoxGeometry(0.14, 0.30, 1.0);
+    guardrailGeo.translate(0, 0.64, 0);
+    const guardrailPostGeo = new THREE.BoxGeometry(0.09, 1.04, 0.09);
+    guardrailPostGeo.translate(0, 0.24, 0);
 
     const powerPoleGeo = new THREE.CylinderGeometry(0.12, 0.18, 9.2, 5);
     powerPoleGeo.translate(0, 4.6, 0);
     const crossarmGeo = new THREE.BoxGeometry(2.4, 0.16, 0.18);
     crossarmGeo.translate(0, 8.4, 0);
+    const wireGeo = new THREE.BoxGeometry(0.045, 0.045, 1.0);
 
     const lampPoleGeo = new THREE.CylinderGeometry(0.08, 0.13, 7.2, 5);
     lampPoleGeo.translate(0, 3.6, 0);
@@ -394,6 +429,10 @@ export class CorridorPropsSystem {
     const kmCapGeo = new THREE.BoxGeometry(0.18, 0.24, 0.18);
     kmCapGeo.translate(0, 0.92, 0);
 
+    // Деревянные/сигнальные столбики вдоль лесных, грунтовых дорог и виражей
+    const delineatorGeo = new THREE.BoxGeometry(0.13, 0.96, 0.13);
+    delineatorGeo.translate(0, 0.36, 0);
+
     this.ownedGeos.push(
       spruceTrunkGeo,
       spruceCrownGeo,
@@ -401,13 +440,17 @@ export class CorridorPropsSystem {
       pineCrownGeo,
       birchTrunkGeo,
       birchCrownGeo,
+      bushGeo,
       guardrailGeo,
+      guardrailPostGeo,
       powerPoleGeo,
       crossarmGeo,
+      wireGeo,
       lampPoleGeo,
       lampBulbGeo,
       kmPostGeo,
-      kmCapGeo
+      kmCapGeo,
+      delineatorGeo
     );
 
     const makeIM = (geo: THREE.BufferGeometry, mat: THREE.Material, max: number) => {
@@ -426,13 +469,17 @@ export class CorridorPropsSystem {
     this.pineCrownIM = makeIM(pineCrownGeo, this.pineCrownMat, this.maxTreesPerSpecies);
     this.birchTrunkIM = makeIM(birchTrunkGeo, trunkBirchMat, this.maxTreesPerSpecies);
     this.birchCrownIM = makeIM(birchCrownGeo, this.birchCrownMat, this.maxTreesPerSpecies);
+    this.bushIM = makeIM(bushGeo, this.bushMat, this.maxBushes);
     this.guardrailIM = makeIM(guardrailGeo, railMat, this.maxGuardrails);
+    this.guardrailPostIM = makeIM(guardrailPostGeo, railPostMat, this.maxGuardrailPosts);
     this.powerPoleIM = makeIM(powerPoleGeo, poleMat, this.maxPoles);
     this.crossarmIM = makeIM(crossarmGeo, poleMat, this.maxPoles);
+    this.wireIM = makeIM(wireGeo, wireMat, this.maxWires);
     this.lampPoleIM = makeIM(lampPoleGeo, lampMetalMat, this.maxLamps);
     this.lampBulbIM = makeIM(lampBulbGeo, this.lampBulbMat, this.maxLamps);
     this.kmPostIM = makeIM(kmPostGeo, kmWhiteMat, this.maxKmPosts);
     this.kmCapIM = makeIM(kmCapGeo, kmRedMat, this.maxKmPosts);
+    this.delineatorIM = makeIM(delineatorGeo, delineatorMat, this.maxDelineators);
 
     this.applySeason(season);
   }
@@ -453,14 +500,17 @@ export class CorridorPropsSystem {
       this.spruceCrownMat.color.setHex(0x284e3f);
       this.pineCrownMat.color.setHex(0x32583d);
       this.birchCrownMat.color.setHex(0x9fb0bf);
+      this.bushMat.color.setHex(0x6d7d7c);
     } else if (season === 'thaw') {
       this.spruceCrownMat.color.setHex(0x244732);
       this.pineCrownMat.color.setHex(0x2e5232);
       this.birchCrownMat.color.setHex(0x7c7456);
+      this.bushMat.color.setHex(0x526142);
     } else {
       this.spruceCrownMat.color.setHex(0x20422b);
       this.pineCrownMat.color.setHex(0x2f5429);
       this.birchCrownMat.color.setHex(0xb89632);
+      this.bushMat.color.setHex(0x4b6334);
     }
   }
 
@@ -546,11 +596,19 @@ export class CorridorPropsSystem {
           const lz = p.z - rz * halfW;
           const rxPos = p.x + rx * halfW;
           const rzPos = p.z + rz * halfW;
-          // Лента сидит чуть выше кромок рельефа (+0.14 м), чтобы грубая сетка дальних чанков не просвечивала
+          // Лента сидит чуть выше кромок рельефа; на мостах точно совпадает с высотой настила без скачков
           const hC = this.world.sampleWorldHeight(p.x, p.z);
           const hL = this.world.sampleWorldHeight(lx, lz);
           const hR = this.world.sampleWorldHeight(rxPos, rzPos);
-          const ly = Math.max(hC, hL, hR) + (def.surface === 'asphalt' ? 0.14 : 0.11);
+          const onBr = this.world.isOnBridgeWorld(p.x, p.z);
+          const lift = onBr
+            ? 0.13
+            : def.roadClass === 'city_avenue'
+            ? 0.105
+            : def.surface === 'asphalt'
+            ? 0.135
+            : 0.11;
+          const ly = onBr ? hC + lift : Math.max(hC, (hL + hR) * 0.5) + lift;
 
           const vi = k * 2;
           positions[vi * 3] = lx - cx;
@@ -668,6 +726,17 @@ export class CorridorPropsSystem {
       const pier = new THREE.Mesh(pierGeo, concreteMat);
       pier.position.set(0, -pierH * 0.5 - 0.8, z);
       g.add(pier);
+    }
+
+    // Устои и насыпные пандусы на обоих концах моста (сидят заподлицо под настилом, не вылезают поверх дороги)
+    const abutH = Math.max(7, br.deckY * 0.85 + 2);
+    const abutGeo = new THREE.BoxGeometry(W + 2.4, abutH, 18);
+    this.ownedGeos.push(abutGeo);
+    for (const dir of [-1, 1]) {
+      const abut = new THREE.Mesh(abutGeo, concreteMat);
+      abut.position.set(0, -abutH * 0.5 - 0.18, dir * (L * 0.5 + 8.5));
+      abut.rotation.x = dir * 0.05;
+      g.add(abut);
     }
 
     if (br.style === 'river_girder') {
@@ -817,6 +886,36 @@ export class CorridorPropsSystem {
         signGasMat,
         signGarageMat
       );
+      // Короткий подъездной асфальт от площадки POI к ближайшей трассе + регистрация проёма в отбойнике
+      if (poi.hasEnterablePad) {
+        const nr = this.world.getNearestRoadPointWorld(poi.x, poi.z);
+        if (nr && nr.dist > 8 && nr.dist < 95) {
+          this.drivewaySegs.push({ x0: poi.x, z0: poi.z, x1: nr.x, z1: nr.z });
+          const dx = nr.x - poi.x;
+          const dz = nr.z - poi.z;
+          const dist = Math.hypot(dx, dz);
+          const roadEndY = this.world.sampleWorldHeight(nr.x, nr.z);
+          const slopePitch = -Math.atan2(roadEndY - baseY, Math.max(1, dist));
+          const fullLen = Math.hypot(dist, roadEndY - baseY) + 3.5;
+          const driveGeo = new THREE.BoxGeometry(11.0, 0.22, fullLen);
+          this.ownedGeos.push(driveGeo);
+          const drive = new THREE.Mesh(driveGeo, padMat);
+          const cosR = Math.cos(-poi.rotY);
+          const sinR = Math.sin(-poi.rotY);
+          const mx = dx * 0.5;
+          const mz = dz * 0.5;
+          drive.position.set(
+            mx * cosR - mz * sinR,
+            (roadEndY - baseY) * 0.5 - 0.02,
+            mx * sinR + mz * cosR
+          );
+          drive.rotation.order = 'YXZ';
+          drive.rotation.y = Math.atan2(dx, dz) - poi.rotY;
+          drive.rotation.x = slopePitch;
+          grp.add(drive);
+        }
+      }
+
       grp.rotation.y = poi.rotY;
       this.group.add(grp);
       this.pois.push({
@@ -868,7 +967,9 @@ export class CorridorPropsSystem {
     };
 
     if (poi.hasEnterablePad) {
-      addBox(poi.radiusM * 1.5, 0.16, poi.radiusM * 1.2, 0, 0.04, 0, padMat);
+      // Глубокий бетонный цоколь площадки исключает зависание на крутых сопках и у бухты
+      const skirtH = poi.kind === 'viewpoint' || poi.kind === 'port' ? 12.0 : 4.5;
+      addBox(poi.radiusM * 1.5, skirtH, poi.radiusM * 1.2, 0, -skirtH * 0.5 + 0.12, 0, padMat);
     }
 
     if (poi.kind === 'hotel') {
@@ -879,6 +980,15 @@ export class CorridorPropsSystem {
       addBox(0.35, 3.1, 0.35, -3.1, 1.55, 8.2, gateMat);
       addBox(0.35, 3.1, 0.35, 3.1, 1.55, 8.2, gateMat);
       addBox(9.2, 2.3, 0.45, 0, 9.65, 4.6, signHotelMat);
+      // Разметка парковочных мест перед отелем
+      for (let i = -2; i <= 2; i++) {
+        addBox(0.16, 0.06, 4.8, i * 3.4, 0.15, 11.5, whiteMat);
+      }
+      // Фонари на парковке
+      for (const lx of [-11, 11]) {
+        addBox(0.24, 6.2, 0.24, lx, 3.1, 10.5, gateMat);
+        addBox(1.1, 0.26, 0.6, lx, 6.2, 10.2, this.lampBulbMat);
+      }
     } else if (poi.kind === 'gas_station') {
       // Навес АЗС над колонками
       addBox(14.5, 0.95, 8.8, 4.5, 5.4, 0, whiteMat);
@@ -893,6 +1003,7 @@ export class CorridorPropsSystem {
       addBox(1.4, 1.5, 4.6, 7.2, 0.75, 0, gateMat);
       // Магазин оператора
       addBox(7.4, 3.5, 6.2, -10, 1.75, 0, plasterMat);
+      addBox(7.6, 2.2, 6.32, -10, 1.85, 0, this.windowMat);
       addBox(7.8, 0.5, 6.8, -10, 3.7, 0, blueMetalMat);
       // Стела
       addBox(2.8, 9.2, 0.55, 13.8, 4.6, 4.5, blueMetalMat);
@@ -904,6 +1015,7 @@ export class CorridorPropsSystem {
       addBox(5.5, 0.35, 2.8, 0, 2.8, 5.2, canopyMat);
       addBox(6.8, 1.7, 0.35, 0, 5.9, 3.8, signCafeMat);
       addBox(2.4, 0.85, 1.1, -3.5, 0.42, 6.0, timberMat);
+      addBox(2.4, 0.85, 1.1, 3.5, 0.42, 6.0, timberMat);
     } else if (poi.kind === 'garage') {
       addBox(19.5, 6.0, 12.2, 0, 3.0, 0, plasterMat);
       addBox(20.1, 0.65, 12.8, 0, 6.3, 0, roofDarkMat);
@@ -911,6 +1023,8 @@ export class CorridorPropsSystem {
       addBox(5.2, 4.2, 0.3, 4.4, 2.1, 6.12, gateMat);
       addBox(8.6, 2.0, 0.4, 0, 7.6, 5.8, signGarageMat);
       addBox(2.6, 2.2, 2.6, 12.2, 1.1, -2.5, canopyMat);
+      addBox(0.24, 6.2, 0.24, -10.5, 3.1, 8.0, gateMat);
+      addBox(1.1, 0.26, 0.6, -10.5, 6.2, 7.7, this.lampBulbMat);
     } else if (poi.kind === 'bus_stop') {
       addBox(5.2, 2.8, 0.35, 0, 1.4, -1.2, plasterMat);
       addBox(0.35, 2.8, 2.8, -2.4, 1.4, 0.1, plasterMat);
@@ -918,31 +1032,110 @@ export class CorridorPropsSystem {
       addBox(5.6, 0.35, 3.4, 0, 2.95, 0.15, blueMetalMat);
       addBox(3.8, 0.45, 0.6, 0, 0.45, -0.5, timberMat);
     } else if (poi.kind === 'village') {
+      // Деревенские избы с двускатной крышей, окнами, печной трубой и забором — строго вне полотна дороги!
       const rng = createRng(Math.round(poi.x * 13 + poi.z * 7));
-      for (let i = 0; i < 6; i++) {
-        const ang = (i / 6) * Math.PI * 2 + rng() * 0.4;
-        const dist = 16 + rng() * 24;
+      const cosP = Math.cos(poi.rotY);
+      const sinP = Math.sin(poi.rotY);
+      const gableGeo = new THREE.ConeGeometry(4.8, 2.5, 4);
+      gableGeo.rotateY(Math.PI * 0.25);
+      gableGeo.scale(1.22, 1.0, 0.94);
+      this.ownedGeos.push(gableGeo);
+
+      let placed = 0;
+      for (let attempt = 0; attempt < 42 && placed < 8; attempt++) {
+        const ang = (attempt / 8) * Math.PI * 2 + rng() * 0.45;
+        const dist = 22 + rng() * 34;
         const hx = Math.cos(ang) * dist;
         const hz = Math.sin(ang) * dist;
-        addBox(7.2, 3.6, 5.6, hx, 1.8, hz, timberMat);
-        addBox(8.0, 0.9, 6.4, hx, 4.05, hz, roofDarkMat);
+        const wx = poi.x + hx * cosP + hz * sinP;
+        const wz = poi.z - hx * sinP + hz * cosP;
+        const rd = this.world.getRoadDistWorld(wx, wz);
+        if (rd && rd.dist < rd.width * 0.5 + rd.shoulder + 14) continue;
+        if (this.world.isInsideWaterWorld(wx, wz, 0.2)) continue;
+
+        const baseLocalY = this.world.sampleWorldHeight(wx, wz) - this.world.sampleWorldHeight(poi.x, poi.z);
+        const hut = new THREE.Group();
+        hut.position.set(hx, baseLocalY, hz);
+        hut.rotation.y = Math.atan2(-hx, -hz) + (rng() - 0.5) * 0.35;
+
+        const addHutBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+          const geo = new THREE.BoxGeometry(w, h, d);
+          this.ownedGeos.push(geo);
+          const m = new THREE.Mesh(geo, mat);
+          m.position.set(x, y, z);
+          hut.add(m);
+        };
+        // Глубокий подпол против щелей на склонах
+        addHutBox(7.2, 5.2, 5.6, 0, 1.0, 0, timberMat);
+        // Двускатная крыша + печная труба
+        const roof = new THREE.Mesh(gableGeo, roofDarkMat);
+        roof.position.set(0, 4.85, 0);
+        hut.add(roof);
+        addHutBox(0.75, 1.9, 0.75, 1.8, 5.1, -0.8, plasterMat);
+        // Светящиеся окна + наличники и крыльцо
+        addHutBox(1.3, 1.1, 0.14, -1.6, 2.0, 2.84, this.lampBulbMat);
+        addHutBox(1.3, 1.1, 0.14, 1.6, 2.0, 2.84, this.lampBulbMat);
+        addHutBox(1.3, 1.1, 0.14, -1.6, 2.0, -2.84, this.lampBulbMat);
+        addHutBox(1.3, 1.1, 0.14, 1.6, 2.0, -2.84, this.lampBulbMat);
+        addHutBox(2.2, 2.2, 1.2, 0, 1.1, 3.2, gateMat);
+        // Палисадник
+        addHutBox(10.8, 0.9, 0.18, 0, 0.45, 5.8, timberMat);
+        addHutBox(0.18, 0.9, 10.6, -5.4, 0.45, 0.5, timberMat);
+        addHutBox(0.18, 0.9, 10.6, 5.4, 0.45, 0.5, timberMat);
+
+        g.add(hut);
+        this.world.addWorldCollider(wx, wz, 4.8, 5.2, 'building', false);
+        placed++;
       }
     } else if (poi.kind === 'viewpoint') {
-      addBox(12.0, 0.3, 8.0, 0, 0.25, 0, timberMat);
-      addBox(12.0, 0.95, 0.25, 0, 0.85, 3.9, timberMat);
-      addBox(4.2, 2.8, 3.2, -2.5, 1.6, -1.2, timberMat);
-      addBox(4.8, 0.45, 3.8, -2.5, 3.15, -1.2, roofDarkMat);
-    } else if (poi.kind === 'port') {
-      // Два портовых портальных крана + штабели контейнеров
-      for (const cx of [-26, 26]) {
-        addBox(2.2, 26, 2.2, cx - 5, 13, 0, craneMat);
-        addBox(2.2, 26, 2.2, cx + 5, 13, 0, craneMat);
-        addBox(16, 2.6, 4.0, cx, 26, 0, craneMat);
-        addBox(36, 1.8, 2.2, cx + 6, 27.6, 0, craneMat);
+      // Деревянный настил с трёхсторонними перилами, беседкой, скамейкой и фонарём
+      addBox(16.0, 0.42, 11.0, 0, 0.25, 0, timberMat);
+      addBox(16.0, 1.1, 0.3, 0, 0.95, 5.35, timberMat);
+      addBox(0.3, 1.1, 11.0, -7.85, 0.95, 0, timberMat);
+      addBox(0.3, 1.1, 11.0, 7.85, 0.95, 0, timberMat);
+      for (const px of [-7.8, -3.9, 0, 3.9, 7.8]) {
+        addBox(0.32, 1.3, 0.32, px, 1.0, 5.35, gateMat);
       }
+      // Навес / павильон смотровой
+      addBox(5.4, 3.0, 3.8, -3.2, 1.75, -1.6, timberMat);
+      addBox(4.8, 1.8, 3.92, -3.2, 1.9, -1.6, this.windowMat);
+      addBox(6.4, 0.55, 4.6, -3.2, 3.45, -1.6, roofDarkMat);
+      addBox(3.4, 0.55, 0.8, 3.8, 0.65, 2.2, timberMat);
+      addBox(0.24, 5.8, 0.24, 6.2, 3.1, -3.5, gateMat);
+      addBox(1.1, 0.26, 0.6, 6.2, 6.0, -3.2, this.lampBulbMat);
+    } else if (poi.kind === 'port') {
+      // Два портальных крана с раскосами (сдвинуты дальше от зоны парковки/спавна!) + контейнеры + мачты освещения
+      for (const cx of [-18, 32]) {
+        addBox(2.2, 26, 2.2, cx - 5, 13, -18, craneMat);
+        addBox(2.2, 26, 2.2, cx + 5, 13, -18, craneMat);
+        addBox(16, 2.6, 4.0, cx, 26, -18, craneMat);
+        addBox(38, 1.8, 2.2, cx + 6, 27.6, -18, craneMat);
+        addBox(11, 1.2, 1.4, cx, 10, -18, gateMat);
+        addBox(11, 1.2, 1.4, cx, 18, -18, gateMat);
+      }
+      // Складской ангар
+      addBox(28, 7.5, 13, -38, 3.75, -14, plasterMat);
+      addBox(29, 0.6, 14, -38, 7.8, -14, blueMetalMat);
+      // Штабели контейнеров
       const colors = [blueMetalMat, canopyMat, gateMat, whiteMat];
-      for (let i = 0; i < 8; i++) {
-        addBox(6.2, 2.6, 2.5, -18 + (i % 4) * 7.2, 1.3 + Math.floor(i / 4) * 2.7, -14, colors[i % colors.length]);
+      for (let i = 0; i < 12; i++) {
+        addBox(
+          6.2,
+          2.6,
+          2.5,
+          -14 + (i % 6) * 7.2,
+          1.4 + Math.floor(i / 6) * 2.7,
+          -2,
+          colors[i % colors.length]
+        );
+      }
+      // Портовые мачты освещения и кнехты вдоль пирса
+      for (const mx of [-48, 0, 48]) {
+        addBox(0.55, 18, 0.55, mx, 9, 26, gateMat);
+        addBox(3.4, 0.45, 0.8, mx, 18.2, 26, this.lampBulbMat);
+      }
+      for (let bx = -50; bx <= 50; bx += 16) {
+        addBox(0.6, 1.0, 0.6, bx, 0.6, 36, canopyMat);
       }
     }
 
@@ -954,73 +1147,62 @@ export class CorridorPropsSystem {
       spruce: [],
       pine: [],
       birch: [],
+      bushes: [],
       guardrails: [],
+      guardrailPosts: [],
       powerPoles: [],
+      wires: [],
       lamps: [],
       kmPosts: [],
+      delineators: [],
     };
     const minX = cx * CHUNK_SIZE_M;
     const minZ = cz * CHUNK_SIZE_M;
+    const maxX = minX + CHUNK_SIZE_M;
+    const maxZ = minZ + CHUNK_SIZE_M;
     const rng = createRng(cx * 73856093 ^ cz * 19349663 ^ 210509);
     const biome = sampleRegionBiomeAtX(minX + CHUNK_SIZE_M * 0.5);
+    const density = Math.max(0.35, Math.min(1.25, this.forestDensity));
 
-    // 1. Биомный лес и перелески (строго вне дорог, городов, водоёмов, мостов и POI)
-    const baseTrees = this.isLowTier
-      ? biome === 'central_russia'
-        ? 16
-        : 24
-      : biome === 'central_russia'
-      ? 28
-      : biome === 'siberia_taiga'
-      ? 44
-      : 34;
-    const treeAttempts = Math.round(baseTrees * Math.max(0.35, Math.min(1.2, this.forestDensity)));
-
-    for (let i = 0; i < treeAttempts; i++) {
-      const wx = minX + rng() * CHUNK_SIZE_M;
-      const wz = minZ + rng() * CHUNK_SIZE_M;
-      if (this.world.isInsideWaterWorld(wx, wz, 0.14)) continue;
-      if (this.world.isOnBridgeWorld(wx, wz)) continue;
-
-      const rd = this.world.getRoadDistWorld(wx, wz);
-      if (rd && rd.dist < rd.width * 0.5 + rd.shoulder + 8.5) continue;
-
-      // Держим центры городов чистыми для процедурной застройки шага 11c
-      let inCityCenter = false;
-      for (let c = 0; c < this.world.manifest.cities.length; c++) {
-        const city = this.world.manifest.cities[c];
-        if (Math.hypot(wx - city.centerX, wz - city.centerZ) < city.radiusM * 0.92) {
-          inCityCenter = true;
-          break;
-        }
-      }
-      if (inCityCenter) continue;
-
-      let nearPoi = false;
+    const isNearPoi = (wx: number, wz: number, extraPad: number): boolean => {
       for (let p = 0; p < this.world.manifest.pois.length; p++) {
         const poi = this.world.manifest.pois[p];
-        if (Math.hypot(wx - poi.x, wz - poi.z) < poi.radiusM + 10) {
-          nearPoi = true;
-          break;
+        if (Math.hypot(wx - poi.x, wz - poi.z) < poi.radiusM + extraPad) {
+          return true;
         }
       }
-      if (nearPoi) continue;
+      // Обязательный вырез в отбойниках/столбах в створе подъезда к любому POI
+      const driveClear = Math.max(12, extraPad);
+      for (let d = 0; d < this.drivewaySegs.length; d++) {
+        const seg = this.drivewaySegs[d];
+        const dx = seg.x1 - seg.x0;
+        const dz = seg.z1 - seg.z0;
+        const lenSq = dx * dx + dz * dz;
+        if (lenSq < 0.01) continue;
+        let t = ((wx - seg.x0) * dx + (wz - seg.z0) * dz) / lenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const px = seg.x0 + dx * t;
+        const pz = seg.z0 + dz * t;
+        if (Math.hypot(wx - px, wz - pz) < driveClear) return true;
+      }
+      return false;
+    };
 
-      const wy = this.world.sampleWorldHeight(wx, wz);
-      const scale = 0.78 + rng() * 0.78;
+    const pushBiomeTree = (wx: number, wz: number, wy: number, scaleBase: number) => {
+      const scale = scaleBase * (0.78 + rng() * 0.62);
       const rec: InstanceRec = {
         x: wx,
-        y: wy - 0.15,
+        y: wy - 0.16,
         z: wz,
         rotY: rng() * Math.PI * 2,
         sx: scale,
-        sy: scale * (0.9 + rng() * 0.25),
+        sy: scale * (0.9 + rng() * 0.28),
         sz: scale,
       };
-
       const r = rng();
       if (biome === 'central_russia') {
-        if (r < 0.45) out.birch.push(rec);
+        if (r < 0.44) out.birch.push(rec);
         else if (r < 0.78) out.pine.push(rec);
         else out.spruce.push(rec);
       } else if (biome === 'siberia_taiga') {
@@ -1032,65 +1214,155 @@ export class CorridorPropsSystem {
         else if (r < 0.74) out.birch.push(rec);
         else out.pine.push(rec);
       }
+    };
+
+    // 1. Фоновый биомный лес (строго вне дорог, городов, водоёмов, мостов и POI)
+    const baseTrees = this.isLowTier
+      ? biome === 'central_russia'
+        ? 20
+        : 32
+      : biome === 'central_russia'
+      ? 38
+      : biome === 'siberia_taiga'
+      ? 62
+      : 48;
+    const treeAttempts = Math.round(baseTrees * density);
+
+    for (let i = 0; i < treeAttempts; i++) {
+      const wx = minX + rng() * CHUNK_SIZE_M;
+      const wz = minZ + rng() * CHUNK_SIZE_M;
+      if (this.world.isInsideWaterWorld(wx, wz, 0.14)) continue;
+      if (this.world.isNearBridgeWorld(wx, wz, 34, 20)) continue;
+      if (this.world.isInsideCityWorld(wx, wz, 0.94)) continue;
+      if (isNearPoi(wx, wz, 12)) continue;
+
+      const rd = this.world.getRoadDistWorld(wx, wz);
+      if (rd && rd.dist < rd.width * 0.5 + rd.shoulder + 10.5) continue;
+
+      const wy = this.world.sampleWorldHeight(wx, wz);
+      // Поля в средней полосе чередуются с плотными перелесками
+      const meadowMask = Math.sin(wx * 0.0018 + 1.3) * Math.cos(wz * 0.0022 - 0.7);
+      if (biome === 'central_russia' && meadowMask < -0.25 && rng() < 0.72) {
+        out.bushes.push({ x: wx, y: wy - 0.08, z: wz, rotY: rng() * Math.PI * 2, sx: 0.9 + rng() * 0.7, sy: 0.8 + rng() * 0.5, sz: 0.9 + rng() * 0.7 });
+        continue;
+      }
+      pushBiomeTree(wx, wz, wy, 1.0);
     }
 
-    // 2. Отбойники, ЛЭП, фонари и километровые столбы вдоль дорог, пересекающих чанк
-    const maxX = minX + CHUNK_SIZE_M;
-    const maxZ = minZ + CHUNK_SIZE_M;
+    // 2. Упорядоченная расстановка дорожных объектов по точным серединам сегментов
     for (const def of this.world.roadMeshDefs) {
       const pts = def.nodes;
+      const isCityAve = def.roadClass === 'city_avenue';
+      const isBranch = def.roadClass === 'gravel_branch' || def.roadClass === 'forest_track';
       let accDist = 0;
+      let prevPolePos: { x: number; y: number; z: number } | null = null;
+
       for (let i = 0; i < pts.length - 1; i++) {
         const a = pts[i];
         const b = pts[i + 1];
         const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+        if (segLen < 0.5) continue;
         accDist += segLen;
-        if (a.x < minX || a.x >= maxX || a.z < minZ || a.z >= maxZ) continue;
-        if (this.world.isInsideWaterWorld(a.x, a.z, 0.35)) continue;
-        if (this.world.isOnBridgeWorld(a.x, a.z)) continue;
+
+        const mx = (a.x + b.x) * 0.5;
+        const mz = (a.z + b.z) * 0.5;
+        const inChunk = mx >= minX && mx < maxX && mz >= minZ && mz < maxZ;
+        if (!inChunk && !def.hasPowerLine) continue;
 
         const yaw = Math.atan2(b.x - a.x, b.z - a.z);
-        const rx = -(b.z - a.z) / (segLen || 1);
-        const rz = (b.x - a.x) / (segLen || 1);
+        const rx = -(b.z - a.z) / segLen;
+        const rz = (b.x - a.x) / segLen;
         const half = def.widthM * 0.5 + def.shoulderM;
 
-        if (def.hasGuardrail && i % 2 === 0 && !def.isRing) {
-          for (const side of [-1, 1]) {
-            const gx = a.x + rx * side * (half - 0.35);
-            const gz = a.z + rz * side * (half - 0.35);
-            out.guardrails.push({
-              x: gx,
-              y: this.world.sampleWorldHeight(gx, gz),
-              z: gz,
-              rotY: yaw,
-              sx: 1,
-              sy: 1,
-              sz: Math.max(0.9, Math.min(2.6, (segLen * 1.9) / 6.2)),
-            });
+        // Строгие общие маски безопасности: вода, мосты, другие дороги (перекрёстки/съезды), города и POI
+        const inWater = this.world.isInsideWaterWorld(mx, mz, 0.30);
+        const nearBridge = this.world.isNearBridgeWorld(mx, mz, 36, 18);
+        const otherDist = this.world.getOtherRoadDistWorld(mx, mz, def.id);
+        const nearJunction = otherDist < 16;
+        const nearPoiDriveway = isNearPoi(mx, mz, 14);
+        const inCity = this.world.isInsideCityWorld(mx, mz, 0.96);
+
+        // 2a. Линия ЛЭП и натянутые провода вдоль правой обочины (проверяем весь ряд для связности проводов)
+        if (def.hasPowerLine && i % 3 === 0) {
+          const px = mx + rx * (half + 11.5);
+          const pz = mz + rz * (half + 11.5);
+          const poleBlocked =
+            this.world.isInsideWaterWorld(px, pz, 0.25) ||
+            this.world.isNearBridgeWorld(px, pz, 34, 24) ||
+            this.world.getOtherRoadDistWorld(px, pz, def.id) < 14 ||
+            isNearPoi(px, pz, 12);
+          if (!poleBlocked) {
+            const py = this.world.sampleWorldHeight(px, pz) - 0.1;
+            const curTop = { x: px, y: py + 8.35, z: pz };
+            if (inChunk) {
+              out.powerPoles.push({ x: px, y: py, z: pz, rotY: yaw, sx: 1, sy: 1, sz: 1 });
+              if (prevPolePos && Math.hypot(curTop.x - prevPolePos.x, curTop.z - prevPolePos.z) < 140) {
+                const wx = curTop.x - prevPolePos.x;
+                const wy = curTop.y - prevPolePos.y;
+                const wz = curTop.z - prevPolePos.z;
+                const hLen = Math.hypot(wx, wz) || 1;
+                const fullLen = Math.hypot(hLen, wy);
+                out.wires.push({
+                  x: (prevPolePos.x + curTop.x) * 0.5,
+                  y: (prevPolePos.y + curTop.y) * 0.5,
+                  z: (prevPolePos.z + curTop.z) * 0.5,
+                  rotY: Math.atan2(wx, wz),
+                  rotX: -Math.atan2(wy, hLen),
+                  sx: 1,
+                  sy: 1,
+                  sz: fullLen,
+                });
+              }
+            }
+            prevPolePos = curTop;
+          } else {
+            prevPolePos = null;
           }
         }
 
-        if (def.hasPowerLine && i % 3 === 0) {
-          const px = a.x + rx * (half + 10.5);
-          const pz = a.z + rz * (half + 10.5);
-          out.powerPoles.push({
-            x: px,
-            y: this.world.sampleWorldHeight(px, pz) - 0.1,
-            z: pz,
-            rotY: yaw,
-            sx: 1,
-            sy: 1,
-            sz: 1,
-          });
+        if (!inChunk) continue;
+        if (inWater) continue;
+
+        // 2b. Сплошной отбойник с опорами и уклоном строго по сегменту (без пересечений и съездов!)
+        const allowGuardrail =
+          def.hasGuardrail && !def.isRing && !isCityAve && !nearBridge && !nearJunction && !nearPoiDriveway && !inCity;
+        if (allowGuardrail) {
+          for (const side of [-1, 1]) {
+            const off = half - 0.45;
+            const ax = a.x + rx * side * off;
+            const az = a.z + rz * side * off;
+            const bx = b.x + rx * side * off;
+            const bz = b.z + rz * side * off;
+            const gx = (ax + bx) * 0.5;
+            const gz = (az + bz) * 0.5;
+            const hyA = this.world.sampleWorldHeight(ax, az);
+            const hyB = this.world.sampleWorldHeight(bx, bz);
+            const hyMid = (hyA + hyB) * 0.5;
+            const pitch = -Math.atan2(hyB - hyA, segLen);
+            out.guardrails.push({
+              x: gx,
+              y: hyMid,
+              z: gz,
+              rotY: yaw,
+              rotX: pitch,
+              sx: 1,
+              sy: 1,
+              sz: segLen + 0.32,
+            });
+            // Опорные стойки каждые ~8-12 м (в начале и середине сегмента)
+            out.guardrailPosts.push({ x: ax, y: hyA, z: az, rotY: yaw, sx: 1, sy: 1, sz: 1 });
+            if (segLen > 14) {
+              out.guardrailPosts.push({ x: gx, y: hyMid, z: gz, rotY: yaw, sx: 1, sy: 1, sz: 1 });
+            }
+          }
         }
 
-        if (def.hasStreetLamps && i % 2 === 0) {
-          // Не ставим фонари кольцевой в створе трассы и главных проспектов (например, выезд из Москвы 920, 0)
-          const nearMainCross = def.isRing && (Math.abs(a.z) < 36 || Math.abs(a.x) < 36);
-          if (!nearMainCross) {
-            const side = i % 4 === 0 ? 1 : -1;
-            const lx = a.x + rx * side * (half + 1.1);
-            const lz = a.z + rz * side * (half + 1.1);
+        // 2c. Уличные фонари на кольцевой и проспектах — никогда в створе перекрёстков!
+        if (def.hasStreetLamps && i % 2 === 0 && !nearBridge && !nearJunction && !nearPoiDriveway) {
+          const side = i % 4 === 0 ? 1 : -1;
+          const lx = mx + rx * side * (half + 1.25);
+          const lz = mz + rz * side * (half + 1.25);
+          if (this.world.getOtherRoadDistWorld(lx, lz, def.id) > 10 && !this.world.isInsideWaterWorld(lx, lz, 0.25)) {
             out.lamps.push({
               x: lx,
               y: this.world.sampleWorldHeight(lx, lz) - 0.05,
@@ -1103,19 +1375,87 @@ export class CorridorPropsSystem {
           }
         }
 
-        if (def.surface === 'asphalt' && !def.isRing && accDist > 60 && i % 2 === 1) {
-          const side = i % 4 === 1 ? 1 : -1;
-          const kx = a.x + rx * side * (half + 0.65);
-          const kz = a.z + rz * side * (half + 0.65);
+        // 2d. Километровые столбики вдоль загородных асфальтированных трасс
+        if (
+          def.surface === 'asphalt' &&
+          !def.isRing &&
+          !isCityAve &&
+          !nearBridge &&
+          !nearJunction &&
+          !nearPoiDriveway &&
+          !inCity &&
+          accDist > 80 &&
+          i % 3 === 1
+        ) {
+          const side = i % 6 === 1 ? 1 : -1;
+          const kx = mx + rx * side * (half + 0.85);
+          const kz = mz + rz * side * (half + 0.85);
           out.kmPosts.push({
             x: kx,
-            y: this.world.sampleWorldHeight(kx, kz) - 0.05,
+            y: this.world.sampleWorldHeight(kx, kz) - 0.08,
             z: kz,
             rotY: yaw,
             sx: 1,
             sy: 1,
             sz: 1,
           });
+        }
+
+        // 2e. Придорожные столбики (на лесных/грунтовых дорогах и на участках трассы без отбойника)
+        const needDelineators = (isBranch || (!allowGuardrail && !isCityAve && !def.isRing && !inCity)) && !nearBridge && !nearJunction && !nearPoiDriveway;
+        if (needDelineators && i % 1 === 0) {
+          for (const side of [-1, 1]) {
+            const dx = mx + rx * side * (half + 0.55);
+            const dz = mz + rz * side * (half + 0.55);
+            out.delineators.push({
+              x: dx,
+              y: this.world.sampleWorldHeight(dx, dz) - 0.04,
+              z: dz,
+              rotY: yaw,
+              sx: 1,
+              sy: 0.9 + (hash2i(Math.round(dx), Math.round(dz)) * 0.2),
+              sz: 1,
+            });
+          }
+        }
+
+        // 2f. Плотное лесное обрамление дороги и кустарник (в стиле фото: стена леса / открытые холмы)
+        if (!inCity && !isCityAve && !def.isRing && !nearBridge && !nearPoiDriveway) {
+          const band = Math.sin(mx * 0.0018 + 1.3) * Math.cos(mz * 0.0022 - 0.7);
+          const isForestWall = isBranch || biome === 'siberia_taiga' || band > -0.15;
+          const edgeSteps = this.isLowTier ? 1 : isForestWall ? 2 : 1;
+          for (const side of [-1, 1]) {
+            for (let row = 0; row < edgeSteps; row++) {
+              const lateral =
+                isForestWall
+                  ? half + (isBranch ? 8.2 : 13.0) + row * 12.5 + rng() * 6.5
+                  : half + 11.5 + rng() * 9.0;
+              const tx = mx + rx * side * lateral + (rng() - 0.5) * 6.0;
+              const tz = mz + rz * side * lateral + (rng() - 0.5) * 6.0;
+              if (this.world.isInsideWaterWorld(tx, tz, 0.14)) continue;
+              if (this.world.isNearBridgeWorld(tx, tz, 34, 18)) continue;
+              if (this.world.isInsideCityWorld(tx, tz, 0.95)) continue;
+              if (isNearPoi(tx, tz, 13)) continue;
+              if (this.world.getOtherRoadDistWorld(tx, tz, def.id) < 9.5) continue;
+              // Не ставим высокие деревья прямо под провода ЛЭП
+              if (def.hasPowerLine && side === 1 && Math.abs(lateral - (half + 11.5)) < 4.5) continue;
+
+              const ty = this.world.sampleWorldHeight(tx, tz);
+              if (isForestWall && rng() < 0.78 * Math.min(1, density)) {
+                pushBiomeTree(tx, tz, ty, isBranch ? 1.08 : 1.02);
+              } else if (rng() < 0.65) {
+                out.bushes.push({
+                  x: tx,
+                  y: ty - 0.06,
+                  z: tz,
+                  rotY: rng() * Math.PI * 2,
+                  sx: 0.85 + rng() * 0.85,
+                  sy: 0.75 + rng() * 0.6,
+                  sz: 0.85 + rng() * 0.85,
+                });
+              }
+            }
+          }
         }
       }
     }
@@ -1201,6 +1541,7 @@ export class CorridorPropsSystem {
 
     const ox = origin.originX;
     const oz = origin.originZ;
+    this._dummy.rotation.order = 'YXZ';
     const fillPair = (
       imA: THREE.InstancedMesh,
       imB: THREE.InstancedMesh | null,
@@ -1213,7 +1554,7 @@ export class CorridorPropsSystem {
         for (let i = 0; i < arr.length && idx < maxCount; i++) {
           const item = arr[i];
           this._dummy.position.set(item.x - ox, item.y, item.z - oz);
-          this._dummy.rotation.set(0, item.rotY, 0);
+          this._dummy.rotation.set(item.rotX ?? 0, item.rotY, 0);
           this._dummy.scale.set(item.sx, item.sy, item.sz);
           this._dummy.updateMatrix();
           imA.setMatrixAt(idx, this._dummy.matrix);
@@ -1232,10 +1573,14 @@ export class CorridorPropsSystem {
     fillPair(this.spruceTrunkIM, this.spruceCrownIM, this.maxTreesPerSpecies, (s) => s.spruce);
     fillPair(this.pineTrunkIM, this.pineCrownIM, this.maxTreesPerSpecies, (s) => s.pine);
     fillPair(this.birchTrunkIM, this.birchCrownIM, this.maxTreesPerSpecies, (s) => s.birch);
+    fillPair(this.bushIM, null, this.maxBushes, (s) => s.bushes);
     fillPair(this.guardrailIM, null, this.maxGuardrails, (s) => s.guardrails);
+    fillPair(this.guardrailPostIM, null, this.maxGuardrailPosts, (s) => s.guardrailPosts);
     fillPair(this.powerPoleIM, this.crossarmIM, this.maxPoles, (s) => s.powerPoles);
+    fillPair(this.wireIM, null, this.maxWires, (s) => s.wires);
     fillPair(this.lampPoleIM, this.lampBulbIM, this.maxLamps, (s) => s.lamps);
     fillPair(this.kmPostIM, this.kmCapIM, this.maxKmPosts, (s) => s.kmPosts);
+    fillPair(this.delineatorIM, null, this.maxDelineators, (s) => s.delineators);
   }
 
   public getTreeCount(): number {

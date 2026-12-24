@@ -456,6 +456,70 @@ export function DebugPanel({
                 </div>
               ))}
             </div>
+
+            {snap.mp && (
+              <div className="rounded-lg border border-sky-400/25 bg-[#121c30] p-2.5">
+                <div className="mb-1.5 text-[10px] font-semibold text-sky-300 uppercase">
+                  Сеть / Мультиплеер (WS)
+                </div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Статус</span>
+                    <span
+                      className={
+                        snap.mp.status === 'connected'
+                          ? 'text-emerald-400'
+                          : snap.mp.status === 'error'
+                          ? 'text-rose-400'
+                          : 'text-slate-200'
+                      }
+                    >
+                      {snap.mp.status === 'connected'
+                        ? 'В сети'
+                        : snap.mp.status === 'connecting'
+                        ? 'Подкл...'
+                        : snap.mp.status === 'error'
+                        ? 'Ошибка'
+                        : 'Офлайн'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Игроки</span>
+                    <span className="text-white">
+                      {snap.mp.playerCount}/{snap.mp.maxPlayers}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Комната</span>
+                    <span className="truncate text-slate-200">
+                      {snap.mp.roomCode ?? '—'}
+                      {snap.mp.isHost ? ' (хост)' : ''}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">RTT / пинг</span>
+                    <span className="text-amber-300">{snap.mp.pingMs} мс</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">TX / RX</span>
+                    <span className="text-slate-200">
+                      {snap.mp.txRateHz} / {snap.mp.rxRateHz} Гц
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Удар (лок/серв)</span>
+                    <span className="text-slate-200">
+                      {snap.mp.collisionsLocal} / {snap.mp.collisionsServer}
+                    </span>
+                  </div>
+                  {snap.mp.lastError && (
+                    <div className="col-span-2 truncate text-[10px] text-rose-300">
+                      {snap.mp.lastError}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

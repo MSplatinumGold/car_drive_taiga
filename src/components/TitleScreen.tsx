@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Car, Maximize2, Minimize2, Play, Settings, Wrench } from 'lucide-react';
+import { Car, Maximize2, Minimize2, Play, Settings, Users, Wrench } from 'lucide-react';
 import { BETA_ONLY_ZHIGULI, PRESET_LABELS, VEHICLE_SPECS } from '../game/constants';
 import {
   isFullscreenActive,
@@ -14,11 +14,14 @@ interface TitleScreenProps {
   worldMode: WorldModeId;
   currentPreset: GraphicsPresetId;
   isSoftwareGl: boolean;
+  mpPlayerCount: number;
+  mpConnected: boolean;
   onSelectWorldMode: (mode: WorldModeId) => void;
   onSelectPreset: (preset: Exclude<GraphicsPresetId, 'custom'>) => void;
   onStart: () => void;
   onOpenBase: () => void;
   onOpenSettings: () => void;
+  onOpenMultiplayer: () => void;
 }
 
 const PRESET_LIST: Array<Exclude<GraphicsPresetId, 'custom'>> = [
@@ -34,11 +37,14 @@ export function TitleScreen({
   worldMode,
   currentPreset,
   isSoftwareGl,
+  mpPlayerCount,
+  mpConnected,
   onSelectWorldMode,
   onSelectPreset,
   onStart,
   onOpenBase,
   onOpenSettings,
+  onOpenMultiplayer,
 }: TitleScreenProps) {
   const spec = VEHICLE_SPECS[activeVehicle];
   const [fsActive, setFsActive] = useState(false);
@@ -181,6 +187,18 @@ export function TitleScreen({
           >
             <Wrench className="h-4 w-4 text-amber-400" />
             Гараж и тюнинг
+          </button>
+
+          <button
+            onClick={onOpenMultiplayer}
+            className={`flex cursor-pointer items-center gap-2 rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
+              mpConnected
+                ? 'border-emerald-400/55 bg-emerald-950/75 text-emerald-200 hover:bg-emerald-900/75'
+                : 'border-slate-400/30 bg-[#0b1220]/85 text-slate-100 hover:border-sky-400/60'
+            }`}
+          >
+            <Users className="h-4 w-4 text-sky-400" />
+            {mpConnected ? `Сеть (${mpPlayerCount}/10)` : 'Мультиплеер'}
           </button>
         </div>
 

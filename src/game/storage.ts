@@ -1,5 +1,5 @@
-import { BETA_ONLY_ZHIGULI, createDefaultSave, GRAPHICS_PRESETS } from './constants';
-import type { GraphicsPresetId, SaveState, VehicleId } from './types';
+import { BETA_ONLY_ZHIGULI, createDefaultSave, DEFAULT_TUNING, GRAPHICS_PRESETS } from './constants';
+import type { GraphicsPresetId, SaveState, VehicleId, VehicleTuning } from './types';
 import { DEFAULT_WORLD_MODE } from './worldSchema';
 
 const STORAGE_KEY = 'taiga_drive_save_v2';
@@ -49,6 +49,35 @@ export function loadSaveState(
     const parsed = JSON.parse(raw) as Partial<SaveState>;
     if (!parsed || typeof parsed !== 'object') return fallback;
 
+    const clampNum = (v: unknown, min: number, max: number, fallbackVal: number) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallbackVal;
+
+    const mergeTuning = (src?: Partial<VehicleTuning>): VehicleTuning => ({
+      engineStage:
+        src?.engineStage === 'carb' ||
+        src?.engineStage === 'injector' ||
+        src?.engineStage === 'turbo_sport'
+          ? src.engineStage
+          : 'stock',
+      tireCompound:
+        src?.tireCompound === 'summer' ||
+        src?.tireCompound === 'winter_studs' ||
+        src?.tireCompound === 'semislick'
+          ? src.tireCompound
+          : 'all_season',
+      diffMode:
+        src?.diffMode === 'lsd' || src?.diffMode === 'welded'
+          ? src.diffMode
+          : 'open',
+      rideHeightCm: clampNum(src?.rideHeightCm, -7, 8, DEFAULT_TUNING.rideHeightCm),
+      springRateMult: clampNum(src?.springRateMult, 0.7, 1.6, DEFAULT_TUNING.springRateMult),
+      frontCamberDeg: clampNum(src?.frontCamberDeg, -8, 0, DEFAULT_TUNING.frontCamberDeg),
+      rearCamberDeg: clampNum(src?.rearCamberDeg, -5, 0, DEFAULT_TUNING.rearCamberDeg),
+      steeringLockDeg: clampNum(src?.steeringLockDeg, 32, 50, DEFAULT_TUNING.steeringLockDeg),
+      brakeBiasFront: clampNum(src?.brakeBiasFront, 0.5, 0.78, DEFAULT_TUNING.brakeBiasFront),
+      finalDriveMult: clampNum(src?.finalDriveMult, 0.85, 1.2, DEFAULT_TUNING.finalDriveMult),
+    });
+
     const mergeVehicle = (id: VehicleId) => {
       const def = fallback.vehicles[id];
       const src = parsed.vehicles?.[id];
@@ -57,6 +86,7 @@ export function loadSaveState(
         color: typeof src.color === 'string' ? src.color : def.color,
         upgrades: { ...def.upgrades, ...(src.upgrades ?? {}) },
         snowCoat: typeof src.snowCoat === 'number' ? Math.max(0, Math.min(1, src.snowCoat)) : def.snowCoat,
+        tuning: mergeTuning(src.tuning),
       };
     };
 

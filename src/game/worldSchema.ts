@@ -556,7 +556,12 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
       connectsTo: 'vladivostok',
       nodes: [
         { x: 9000, z: -420 },
-        { x: 9580, z: -420 },
+        { x: 9150, z: -420 },
+        { x: 9190, z: -420 },
+        { x: 9380, z: -420 },
+        { x: 9570, z: -420 },
+        { x: 9650, z: -420 },
+        { x: 9850, z: -420 },
         { x: 10900, z: -180 },
         { x: 12450, z: 260 },
         { x: 13900, z: -140 },
@@ -564,7 +569,11 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
         { x: 17100, z: 620 },
         { x: 18600, z: 480 },
         { x: 19450, z: 360 },
-        { x: 20000, z: 360 },
+        { x: 19880, z: 360 },
+        { x: 20080, z: 360 },
+        { x: 20310, z: 360 },
+        { x: 20540, z: 360 },
+        { x: 20760, z: 360 },
       ],
     },
     {
@@ -610,13 +619,13 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
     // Москва
     { id: 'poi_msk_garage', kind: 'garage', name: 'Гараж — Москва', x: 520, z: 120, rotY: 0, radiusM: 34, cityId: 'moscow', biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: 16 } },
     { id: 'poi_msk_hotel', kind: 'hotel', name: 'Отель «Кольцевой»', x: 860, z: 75, rotY: Math.PI, radiusM: 30, cityId: 'moscow', biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -18 } },
-    { id: 'poi_msk_gas', kind: 'gas_station', name: 'АЗС на выезде из Москвы', x: 1080, z: 36, rotY: 0, radiusM: 26, biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -12 } },
+    { id: 'poi_msk_gas', kind: 'gas_station', name: 'АЗС на выезде из Москвы', x: 1080, z: 86, rotY: Math.PI, radiusM: 26, biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -14 } },
 
     // Перегон Москва -> Камень-на-Оби
     { id: 'poi_mid1_hotel', kind: 'hotel', name: 'Придорожный мотель «Дубрава»', x: 3100, z: -195, rotY: Math.PI, radiusM: 32, biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -18 } },
     { id: 'poi_mid1_cafe', kind: 'cafe', name: 'Кафе «У трассы»', x: 3160, z: -195, rotY: Math.PI, radiusM: 24, biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -14 } },
     { id: 'poi_mid1_gas', kind: 'gas_station', name: 'АЗС «Полевая»', x: 5850, z: -140, rotY: Math.PI, radiusM: 28, biome: 'siberia_taiga', hasEnterablePad: true, parkingOffset: { x: 0, z: -14 } },
-    { id: 'poi_mid1_village', kind: 'village', name: 'Деревня Берёзовка', x: 4890, z: 510, rotY: 0.4, radiusM: 85, biome: 'central_russia', hasEnterablePad: false },
+    { id: 'poi_mid1_village', kind: 'village', name: 'Деревня Берёзовка', x: 4890, z: 545, rotY: 0.4, radiusM: 85, biome: 'central_russia', hasEnterablePad: false },
 
     // Камень-на-Оби
     { id: 'poi_kamen_garage', kind: 'garage', name: 'База — Камень-на-Оби', x: 8820, z: -365, rotY: 0, radiusM: 32, cityId: 'kamen_na_obi', biome: 'siberia_taiga', hasEnterablePad: true, parkingOffset: { x: 0, z: -14 } },
@@ -631,6 +640,6 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
     // Владивосток
     { id: 'poi_vl_garage', kind: 'garage', name: 'Гараж — Владивосток', x: 19660, z: 390, rotY: Math.PI, radiusM: 34, cityId: 'vladivostok', biome: 'far_east_coast', hasEnterablePad: true, parkingOffset: { x: 0, z: -16 } },
     { id: 'poi_vl_hotel', kind: 'hotel', name: 'Отель «Бухта»', x: 19940, z: 405, rotY: Math.PI, radiusM: 28, cityId: 'vladivostok', biome: 'far_east_coast', hasEnterablePad: true, parkingOffset: { x: 0, z: -16 } },
-    { id: 'poi_vl_port', kind: 'port', name: 'Порт Владивосток', x: 20220, z: 420, rotY: 0, radiusM: 120, cityId: 'vladivostok', biome: 'far_east_coast', hasEnterablePad: true, parkingOffset: { x: -20, z: 0 } },
+    { id: 'poi_vl_port', kind: 'port', name: 'Порт Владивосток', x: 20220, z: 455, rotY: 0, radiusM: 110, cityId: 'vladivostok', biome: 'far_east_coast', hasEnterablePad: true, parkingOffset: { x: -38, z: 20 } },
   ],
 };

@@ -1,15 +1,19 @@
 import type {
   CargoKind,
   CargoTemplate,
+  DiffModeId,
+  EngineStageId,
   GraphicsPresetId,
   GraphicsSettings,
   LocationId,
   RadioMode,
   SaveState,
   SurfaceType,
+  TireCompoundId,
   UpgradeId,
   VehicleId,
   VehicleSpec,
+  VehicleTuning,
   WorldLocation,
 } from './types';
 import { DEFAULT_WORLD_MODE } from './worldSchema';
@@ -225,7 +229,7 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     isAwd: false,
     hasLowRange: false,
     hasDiffLock: false,
-    maxSteerAngle: 0.62,
+    maxSteerAngle: 0.6,
     // Реальные ТТХ ВАЗ-2105 1.3 л: ~92-96 Н·м @ 3400 об/мин, 64 л.с., 0-100 ~18 с, макс. ~145 км/ч
     peakTorqueNm: 96,
     idleRpm: 880,
@@ -242,7 +246,7 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     bodyHeight: 1.3,
     maxCargoSlots: 4,
     isDiesel: false,
-    steeringResponse: 0.92,
+    steeringResponse: 0.98,
     brakeForceN: 10800,
     frontBrakeBias: 0.66,
     // 0.5 * rho * Cd * A ≈ 0.5 * 1.225 * 0.42 * 1.88 ≈ 0.48
@@ -496,6 +500,58 @@ export const UPGRADE_CATALOG: UpgradeInfo[] = [
   },
 ];
 
+export const DEFAULT_TUNING: VehicleTuning = {
+  engineStage: 'stock',
+  tireCompound: 'all_season',
+  diffMode: 'open',
+  rideHeightCm: 0,
+  springRateMult: 1.0,
+  frontCamberDeg: 0,
+  rearCamberDeg: 0,
+  steeringLockDeg: 34,
+  brakeBiasFront: 0.66,
+  finalDriveMult: 1.0,
+};
+
+export const ENGINE_STAGE_OPTIONS: Array<{
+  id: EngineStageId;
+  label: string;
+  desc: string;
+  torqueMult: number;
+  redlineBonus: number;
+}> = [
+  { id: 'stock', label: 'Сток 1.3', desc: '64 л.с., 96 Н·м, отсечка 6000', torqueMult: 1.0, redlineBonus: 0 },
+  { id: 'carb', label: 'Доработ. карб', desc: '78 л.с., +18% момента, вал и жиклёры', torqueMult: 1.18, redlineBonus: 300 },
+  { id: 'injector', label: 'Инжектор 1.6', desc: '98 л.с., +40% момента, ровный верх', torqueMult: 1.4, redlineBonus: 600 },
+  { id: 'turbo_sport', label: 'Турбо 1.6', desc: '135 л.с., +78% момента, дрифт-сетап', torqueMult: 1.78, redlineBonus: 900 },
+];
+
+export const TIRE_COMPOUND_OPTIONS: Array<{
+  id: TireCompoundId;
+  label: string;
+  desc: string;
+  asphaltMult: number;
+  gravelMult: number;
+  snowMult: number;
+  iceMult: number;
+  stiffMult: number;
+}> = [
+  { id: 'all_season', label: 'Всесезонная', desc: 'Сбалансирована, но скользит на льду', asphaltMult: 1.0, gravelMult: 1.0, snowMult: 1.0, iceMult: 1.0, stiffMult: 1.0 },
+  { id: 'summer', label: 'Лето (шоссе)', desc: 'Отличный асфальт, на льду — как санки', asphaltMult: 1.14, gravelMult: 0.94, snowMult: 0.78, iceMult: 0.62, stiffMult: 1.16 },
+  { id: 'winter_studs', label: 'Зима (шипы)', desc: 'Уверенный зацеп на льду, мягче на асфальте', asphaltMult: 0.93, gravelMult: 1.04, snowMult: 1.24, iceMult: 1.72, stiffMult: 0.94 },
+  { id: 'semislick', label: 'Полуслик', desc: 'Рельсы на сухом асфальте, беспомощна в снегу/льду', asphaltMult: 1.28, gravelMult: 0.85, snowMult: 0.64, iceMult: 0.48, stiffMult: 1.32 },
+];
+
+export const DIFF_MODE_OPTIONS: Array<{
+  id: DiffModeId;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'open', label: 'Свободный', desc: 'Спокойная гражданская езда, мягкий поворот' },
+  { id: 'lsd', label: 'Самоблок (LSD)', desc: 'Уверенный разгон и контролируемый снос' },
+  { id: 'welded', label: 'Заварка', desc: 'Мгновенный срыв обоих колёс в занос на газе' },
+];
+
 export const SURFACE_PHYSICS: Record<
   SurfaceType,
   {
@@ -699,6 +755,7 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
       heater: false,
     },
     snowCoat: 0.08,
+    tuning: { ...DEFAULT_TUNING },
   });
 
   return {

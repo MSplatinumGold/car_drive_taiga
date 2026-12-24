@@ -266,14 +266,7 @@ export class CorridorCitiesSystem {
       roughness: 0.82,
       metalness: 0.1,
     });
-    const avenueMat = new THREE.MeshStandardMaterial({
-      color: 0x343c47,
-      roughness: 0.86,
-      metalness: 0.02,
-    });
-    avenueMat.polygonOffset = true;
-    avenueMat.polygonOffsetFactor = -1;
-    avenueMat.polygonOffsetUnits = -1;
+    const roofMat = this.roofMat;
     const monumentMat = new THREE.MeshStandardMaterial({
       color: 0xd0c9bc,
       roughness: 0.72,
@@ -281,7 +274,26 @@ export class CorridorCitiesSystem {
     });
     const beaconMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
     const postMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
-    this.ownedMaterials.push(this.roofMat, avenueMat, monumentMat, beaconMat, postMat);
+    const curbMat = new THREE.MeshLambertMaterial({ color: 0x8f99a6 });
+    const zebraMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+    const fenceMat = new THREE.MeshLambertMaterial({ color: 0x6f5136 });
+    const foliageMat = new THREE.MeshLambertMaterial({ color: 0x2f533b });
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x553e2b });
+    const signalRedMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    const signalGreenMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+    this.ownedMaterials.push(
+      roofMat,
+      monumentMat,
+      beaconMat,
+      postMat,
+      curbMat,
+      zebraMat,
+      fenceMat,
+      foliageMat,
+      trunkMat,
+      signalRedMat,
+      signalGreenMat
+    );
 
     const isLow = gfx.preset === 'ultra-low' || gfx.preset === 'low';
     const densityMult = isLow ? 0.62 : gfx.preset === 'medium' ? 0.82 : 1.0;
@@ -295,10 +307,16 @@ export class CorridorCitiesSystem {
         lowBrickMat,
         woodHouseMat,
         industrialMat,
-        avenueMat,
         monumentMat,
         beaconMat,
-        postMat
+        postMat,
+        curbMat,
+        zebraMat,
+        fenceMat,
+        foliageMat,
+        trunkMat,
+        signalRedMat,
+        signalGreenMat
       );
       this.group.add(bundle.group);
       this.cityBundles.push(bundle);
@@ -349,10 +367,16 @@ export class CorridorCitiesSystem {
     lowBrickMat: THREE.Material,
     woodHouseMat: THREE.Material,
     industrialMat: THREE.Material,
-    avenueMat: THREE.Material,
     monumentMat: THREE.Material,
     beaconMat: THREE.Material,
-    postMat: THREE.Material
+    postMat: THREE.Material,
+    curbMat: THREE.Material,
+    zebraMat: THREE.Material,
+    fenceMat: THREE.Material,
+    foliageMat: THREE.Material,
+    trunkMat: THREE.Material,
+    signalRedMat: THREE.Material,
+    signalGreenMat: THREE.Material
   ): CityGroupBundle {
     const grp = new THREE.Group();
     const rng = createRng(city.seed);
@@ -363,30 +387,7 @@ export class CorridorCitiesSystem {
     const woodHouses: BuildingBox[] = [];
     const industrials: BuildingBox[] = [];
 
-    // 1. Внутренние проспекты/улицы (визуальная сетка, не мешающая физике)
-    const addAvenueStrip = (w: number, d: number, ox: number, oz: number) => {
-      const geo = new THREE.BoxGeometry(w, 0.14, d);
-      this.ownedGeos.push(geo);
-      const m = new THREE.Mesh(geo, avenueMat);
-      const wy = this.world.sampleWorldHeight(city.centerX + ox, city.centerZ + oz);
-      m.position.set(ox, wy + 0.06, oz);
-      grp.add(m);
-    };
-
-    if (city.id === 'moscow') {
-      // Два широких перпендикулярных проспекта внутри кольцевой дороги Москвы
-      addAvenueStrip(1720, 18, 0, 0);
-      addAvenueStrip(18, 1720, 0, 0);
-      addAvenueStrip(1380, 12, 0, -440);
-      addAvenueStrip(1380, 12, 0, 440);
-    } else if (city.id === 'kamen_na_obi') {
-      addAvenueStrip(680, 12, -20, 0);
-      addAvenueStrip(12, 540, -60, 0);
-    } else {
-      addAvenueStrip(760, 14, -40, 0);
-      addAvenueStrip(14, 580, -80, 20);
-    }
-
+    // 1. Внутренние проспекты строятся через CorridorWorld/CorridorPropsSystem как реальные дороги по рельефу.
     // 2. Генерация зданий по районам с учётом характера каждого города
     for (const dist of city.districts) {
       const dcx = city.centerX + dist.offsetX;
@@ -550,8 +551,301 @@ export class CorridorCitiesSystem {
     buildInst(panels, panelMat, 0.85);
     buildInst(towers, towerMat, 1.1);
     buildInst(lowBricks, lowBrickMat, 0.9);
-    buildInst(woodHouses, woodHouseMat, 1.45);
     buildInst(industrials, industrialMat, 0.65);
+
+    // Деревянные дома частного сектора: фундамент + двускатная крыша + палисадник
+    if (woodHouses.length > 0) {
+      const houseIm = new THREE.InstancedMesh(unitBox, woodHouseMat, woodHouses.length);
+      const gableGeo = new THREE.ConeGeometry(0.76, 1.0, 4);
+      gableGeo.rotateY(Math.PI * 0.25);
+      gableGeo.translate(0, 0.5, 0);
+      this.ownedGeos.push(gableGeo);
+      const gableIm = new THREE.InstancedMesh(gableGeo, this.roofMat, woodHouses.length);
+      const fenceGeo = new THREE.BoxGeometry(1.5, 0.95, 0.16);
+      this.ownedGeos.push(fenceGeo);
+      const fenceIm = new THREE.InstancedMesh(fenceGeo, fenceMat, woodHouses.length * 2);
+      houseIm.frustumCulled = false;
+      gableIm.frustumCulled = false;
+      fenceIm.frustumCulled = false;
+      const foundationDrop = city.hilliness > 0.5 ? 6.0 : 2.2;
+      for (let i = 0; i < woodHouses.length; i++) {
+        const b = woodHouses[i];
+        const lx = b.wx - city.centerX;
+        const lz = b.wz - city.centerZ;
+        this._dummy.position.set(lx, b.wy - foundationDrop, lz);
+        this._dummy.rotation.set(0, b.rotY, 0);
+        this._dummy.scale.set(b.w, b.h + foundationDrop, b.d);
+        this._dummy.updateMatrix();
+        houseIm.setMatrixAt(i, this._dummy.matrix);
+        this._tintColor.setRGB(b.tint, b.tint, b.tint);
+        houseIm.setColorAt(i, this._tintColor);
+
+        this._dummy.position.set(lx, b.wy + b.h, lz);
+        this._dummy.scale.set(b.w * 1.12, 2.3, b.d * 1.12);
+        this._dummy.updateMatrix();
+        gableIm.setMatrixAt(i, this._dummy.matrix);
+
+        for (let s = 0; s < 2; s++) {
+          const sign = s === 0 ? -1 : 1;
+          const off = b.d * 0.72 + 1.8;
+          this._dummy.position.set(
+            lx + Math.sin(b.rotY) * sign * off,
+            b.wy + 0.45,
+            lz + Math.cos(b.rotY) * sign * off
+          );
+          this._dummy.rotation.set(0, b.rotY, 0);
+          this._dummy.scale.set(b.w * 0.85, 1, 1);
+          this._dummy.updateMatrix();
+          fenceIm.setMatrixAt(i * 2 + s, this._dummy.matrix);
+        }
+      }
+      houseIm.instanceMatrix.needsUpdate = true;
+      if (houseIm.instanceColor) houseIm.instanceColor.needsUpdate = true;
+      gableIm.instanceMatrix.needsUpdate = true;
+      fenceIm.instanceMatrix.needsUpdate = true;
+      grp.add(houseIm, gableIm, fenceIm);
+    }
+
+    // Надстройки на крышах панелек и башен (лифтовые шахты/техэтажи — живее силуэт города)
+    const roofProps = [...panels, ...towers];
+    if (roofProps.length > 0) {
+      const pentIm = new THREE.InstancedMesh(unitBox, postMat, roofProps.length);
+      pentIm.frustumCulled = false;
+      for (let i = 0; i < roofProps.length; i++) {
+        const b = roofProps[i];
+        const lx = b.wx - city.centerX;
+        const lz = b.wz - city.centerZ;
+        this._dummy.position.set(lx, b.wy + b.h + 0.9, lz);
+        this._dummy.rotation.set(0, b.rotY, 0);
+        this._dummy.scale.set(b.w * 0.28, 2.6 + (i % 3) * 0.6, b.d * 0.34);
+        this._dummy.updateMatrix();
+        pentIm.setMatrixAt(i, this._dummy.matrix);
+      }
+      pentIm.instanceMatrix.needsUpdate = true;
+      grp.add(pentIm);
+    }
+
+    // 3b. Городская инфраструктура вдоль проспектов: тротуары, бордюры, зебры, светофоры и дворовые деревья
+    const aveDefs = this.world.roadMeshDefs.filter(
+      (d) =>
+        d.roadClass === 'city_avenue' &&
+        Math.hypot(d.nodes[0].x - city.centerX, d.nodes[0].z - city.centerZ) < city.radiusM + 120
+    );
+    const curbRecs: Array<{ x: number; y: number; z: number; rotY: number; rotX: number; len: number }> = [];
+    for (const ave of aveDefs) {
+      const pts = ave.nodes;
+      const sideOff = ave.widthM * 0.5 + 2.25;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+        if (segLen < 1) continue;
+        const mx = (a.x + b.x) * 0.5;
+        const mz = (a.z + b.z) * 0.5;
+        if (this.world.getOtherRoadDistWorld(mx, mz, ave.id) < 12) continue;
+        const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+        const rx = -(b.z - a.z) / segLen;
+        const rz = (b.x - a.x) / segLen;
+        for (const side of [-1, 1]) {
+          const sx = mx + rx * side * sideOff;
+          const sz = mz + rz * side * sideOff;
+          const hyA = this.world.sampleWorldHeight(a.x + rx * side * sideOff, a.z + rz * side * sideOff);
+          const hyB = this.world.sampleWorldHeight(b.x + rx * side * sideOff, b.z + rz * side * sideOff);
+          curbRecs.push({
+            x: sx - city.centerX,
+            y: (hyA + hyB) * 0.5 + 0.08,
+            z: sz - city.centerZ,
+            rotY: yaw,
+            rotX: -Math.atan2(hyB - hyA, segLen),
+            len: segLen + 0.35,
+          });
+        }
+      }
+    }
+    if (curbRecs.length > 0) {
+      const curbGeo = new THREE.BoxGeometry(2.6, 0.24, 1.0);
+      this.ownedGeos.push(curbGeo);
+      const curbIm = new THREE.InstancedMesh(curbGeo, curbMat, curbRecs.length);
+      this._dummy.rotation.order = 'YXZ';
+      for (let i = 0; i < curbRecs.length; i++) {
+        const c = curbRecs[i];
+        this._dummy.position.set(c.x, c.y, c.z);
+        this._dummy.rotation.set(c.rotX, c.rotY, 0);
+        this._dummy.scale.set(1, 1, c.len);
+        this._dummy.updateMatrix();
+        curbIm.setMatrixAt(i, this._dummy.matrix);
+      }
+      curbIm.instanceMatrix.needsUpdate = true;
+      grp.add(curbIm);
+    }
+
+    // Пешеходные переходы (зебры) и светофоры на главных перекрёстках города
+    const junctions: Array<{ wx: number; wz: number; w: number }> =
+      city.id === 'moscow'
+        ? [
+            { wx: city.centerX, wz: city.centerZ, w: 16 },
+            { wx: city.centerX, wz: city.centerZ - 440, w: 14 },
+            { wx: city.centerX, wz: city.centerZ + 440, w: 14 },
+            { wx: city.centerX - 420, wz: city.centerZ, w: 14 },
+            { wx: city.centerX + 420, wz: city.centerZ, w: 14 },
+          ]
+        : city.id === 'kamen_na_obi'
+        ? [{ wx: city.centerX - 60, wz: city.centerZ, w: 11 }]
+        : [{ wx: city.centerX - 80, wz: city.centerZ, w: 12.5 }];
+
+    const stripeGeo = new THREE.BoxGeometry(0.65, 0.08, 3.2);
+    const poleGeo = new THREE.CylinderGeometry(0.11, 0.14, 5.2, 6);
+    const headGeo = new THREE.BoxGeometry(0.55, 1.35, 0.42);
+    const lensGeo = new THREE.BoxGeometry(0.28, 0.28, 0.48);
+    this.ownedGeos.push(stripeGeo, poleGeo, headGeo, lensGeo);
+
+    const stripeRecs: Array<{ x: number; y: number; z: number; rotY: number }> = [];
+    const poleRecs: Array<{ x: number; y: number; z: number }> = [];
+    const greenRecs: Array<{ x: number; y: number; z: number }> = [];
+    const redRecs: Array<{ x: number; y: number; z: number }> = [];
+
+    for (const jn of junctions) {
+      const jx = jn.wx - city.centerX;
+      const jz = jn.wz - city.centerZ;
+      // 4 зебры по сторонам перекрёстка
+      const half = jn.w * 0.5 + 2.2;
+      for (const dir of [-1, 1]) {
+        const zCount = Math.floor(jn.w / 1.45);
+        for (let k = 0; k < zCount; k++) {
+          const off = -jn.w * 0.42 + (k / Math.max(1, zCount - 1)) * jn.w * 0.84;
+          const sx1 = jn.wx + off;
+          const sz1 = jn.wz + dir * half;
+          stripeRecs.push({
+            x: jx + off,
+            y: this.world.sampleWorldHeight(sx1, sz1) + 0.17,
+            z: jz + dir * half,
+            rotY: 0,
+          });
+          const sx2 = jn.wx + dir * half;
+          const sz2 = jn.wz + off;
+          stripeRecs.push({
+            x: jx + dir * half,
+            y: this.world.sampleWorldHeight(sx2, sz2) + 0.17,
+            z: jz + off,
+            rotY: Math.PI * 0.5,
+          });
+        }
+      }
+      // 2 диагональные стойки светофоров
+      for (const [sx, sz, isGreen] of [
+        [-half - 0.8, -half - 0.8, true],
+        [half + 0.8, half + 0.8, false],
+      ] as const) {
+        const py = this.world.sampleWorldHeight(jn.wx + sx, jn.wz + sz);
+        poleRecs.push({ x: jx + sx, y: py, z: jz + sz });
+        if (isGreen) {
+          greenRecs.push({ x: jx + sx, y: py + 4.55, z: jz + sz });
+        } else {
+          redRecs.push({ x: jx + sx, y: py + 5.25, z: jz + sz });
+        }
+      }
+    }
+
+    if (stripeRecs.length > 0) {
+      const stripeIm = new THREE.InstancedMesh(stripeGeo, zebraMat, stripeRecs.length);
+      this._dummy.rotation.order = 'YXZ';
+      for (let i = 0; i < stripeRecs.length; i++) {
+        const s = stripeRecs[i];
+        this._dummy.position.set(s.x, s.y, s.z);
+        this._dummy.rotation.set(0, s.rotY, 0);
+        this._dummy.scale.set(1, 1, 1);
+        this._dummy.updateMatrix();
+        stripeIm.setMatrixAt(i, this._dummy.matrix);
+      }
+      stripeIm.instanceMatrix.needsUpdate = true;
+      grp.add(stripeIm);
+    }
+
+    if (poleRecs.length > 0) {
+      const poleIm = new THREE.InstancedMesh(poleGeo, postMat, poleRecs.length);
+      const headIm = new THREE.InstancedMesh(headGeo, postMat, poleRecs.length);
+      for (let i = 0; i < poleRecs.length; i++) {
+        const p = poleRecs[i];
+        this._dummy.position.set(p.x, p.y + 2.6, p.z);
+        this._dummy.rotation.set(0, 0, 0);
+        this._dummy.scale.set(1, 1, 1);
+        this._dummy.updateMatrix();
+        poleIm.setMatrixAt(i, this._dummy.matrix);
+
+        this._dummy.position.set(p.x, p.y + 4.9, p.z);
+        this._dummy.updateMatrix();
+        headIm.setMatrixAt(i, this._dummy.matrix);
+      }
+      poleIm.instanceMatrix.needsUpdate = true;
+      headIm.instanceMatrix.needsUpdate = true;
+      grp.add(poleIm, headIm);
+    }
+
+    if (greenRecs.length > 0) {
+      const gIm = new THREE.InstancedMesh(lensGeo, signalGreenMat, greenRecs.length);
+      for (let i = 0; i < greenRecs.length; i++) {
+        const l = greenRecs[i];
+        this._dummy.position.set(l.x, l.y, l.z);
+        this._dummy.rotation.set(0, 0, 0);
+        this._dummy.scale.set(1, 1, 1);
+        this._dummy.updateMatrix();
+        gIm.setMatrixAt(i, this._dummy.matrix);
+      }
+      gIm.instanceMatrix.needsUpdate = true;
+      grp.add(gIm);
+    }
+
+    if (redRecs.length > 0) {
+      const rIm = new THREE.InstancedMesh(lensGeo, signalRedMat, redRecs.length);
+      for (let i = 0; i < redRecs.length; i++) {
+        const l = redRecs[i];
+        this._dummy.position.set(l.x, l.y, l.z);
+        this._dummy.rotation.set(0, 0, 0);
+        this._dummy.scale.set(1, 1, 1);
+        this._dummy.updateMatrix();
+        rIm.setMatrixAt(i, this._dummy.matrix);
+      }
+      rIm.instanceMatrix.needsUpdate = true;
+      grp.add(rIm);
+    }
+
+    // Дворовые и парковые деревья (кроме полотна дорог, зданий и площадок)
+    const treeCount = city.id === 'moscow' ? 140 : city.id === 'kamen_na_obi' ? 85 : 65;
+    const yardTrees: Array<{ x: number; y: number; z: number; s: number }> = [];
+    for (let attempt = 0; attempt < treeCount * 4 && yardTrees.length < treeCount; attempt++) {
+      const a = rng() * Math.PI * 2;
+      const r = 32 + Math.sqrt(rng()) * (city.radiusM * 0.85);
+      const wx = city.centerX + Math.cos(a) * r;
+      const wz = city.centerZ + Math.sin(a) * r;
+      if (this.isAreaBlocked(city, wx, wz, 8)) continue;
+      yardTrees.push({
+        x: wx - city.centerX,
+        y: this.world.sampleWorldHeight(wx, wz),
+        z: wz - city.centerZ,
+        s: 0.78 + rng() * 0.55,
+      });
+    }
+    if (yardTrees.length > 0) {
+      const tTrunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 3.2, 5);
+      tTrunkGeo.translate(0, 1.6, 0);
+      const tCrownGeo = new THREE.ConeGeometry(2.1, 6.2, 6);
+      tCrownGeo.translate(0, 5.2, 0);
+      this.ownedGeos.push(tTrunkGeo, tCrownGeo);
+      const tTrunkIm = new THREE.InstancedMesh(tTrunkGeo, trunkMat, yardTrees.length);
+      const tCrownIm = new THREE.InstancedMesh(tCrownGeo, foliageMat, yardTrees.length);
+      for (let i = 0; i < yardTrees.length; i++) {
+        const yt = yardTrees[i];
+        this._dummy.position.set(yt.x, yt.y - 0.1, yt.z);
+        this._dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+        this._dummy.scale.set(yt.s, yt.s, yt.s);
+        this._dummy.updateMatrix();
+        tTrunkIm.setMatrixAt(i, this._dummy.matrix);
+        tCrownIm.setMatrixAt(i, this._dummy.matrix);
+      }
+      tTrunkIm.instanceMatrix.needsUpdate = true;
+      tCrownIm.instanceMatrix.needsUpdate = true;
+      grp.add(tTrunkIm, tCrownIm);
+    }
 
     // 4. Узнаваемая доминанта каждого города (видна с трассы за километры)
     let beaconMesh: THREE.Mesh | null = null;

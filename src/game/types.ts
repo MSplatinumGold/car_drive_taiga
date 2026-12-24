@@ -112,10 +112,28 @@ export interface AudioSettings {
   sfxVolume: number; // 0 .. 1
 }
 
+export type EngineStageId = 'stock' | 'carb' | 'injector' | 'turbo_sport';
+export type TireCompoundId = 'all_season' | 'summer' | 'winter_studs' | 'semislick';
+export type DiffModeId = 'open' | 'lsd' | 'welded';
+
+export interface VehicleTuning {
+  engineStage: EngineStageId;
+  tireCompound: TireCompoundId;
+  diffMode: DiffModeId;
+  rideHeightCm: number; // -7 .. +8 cm
+  springRateMult: number; // 0.7 .. 1.6
+  frontCamberDeg: number; // -8 .. 0 deg
+  rearCamberDeg: number; // -5 .. 0 deg
+  steeringLockDeg: number; // 32 .. 50 deg
+  brakeBiasFront: number; // 0.50 .. 0.78
+  finalDriveMult: number; // 0.85 .. 1.20
+}
+
 export interface VehicleOwnedState {
   color: string;
   upgrades: Record<UpgradeId, boolean>;
   snowCoat: number; // 0..1 accumulated snow/mud
+  tuning?: VehicleTuning;
 }
 
 export type CargoKind = 'crate' | 'jerrycan' | 'barrel' | 'generator';
@@ -334,5 +352,19 @@ export interface DebugSnapshot {
   queuedChunks: number;
   biomeLabel: string;
   nearestCity: string;
+  mp?: {
+    status: 'offline' | 'connecting' | 'connected' | 'error';
+    roomCode: string | null;
+    isHost: boolean;
+    pingMs: number;
+    txRateHz: number;
+    rxRateHz: number;
+    playerCount: number;
+    maxPlayers: number;
+    collisionsServer: number;
+    collisionsLocal: number;
+    collisionsEnabled: boolean;
+    lastError: string | null;
+  };
 }
 

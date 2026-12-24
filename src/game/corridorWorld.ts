@@ -21,6 +21,7 @@ interface Vec2 {
 }
 
 interface CorridorRoadSeg {
+  roadId: string;
   ax: number;
   az: number;
   bx: number;
@@ -100,30 +101,38 @@ function fbm(x: number, z: number, octaves: number): number {
   return value / norm;
 }
 
+// Центрипетальный Catmull-Rom (alpha=0.5): не образует петель и перехлёстов при неравномерном шаге узлов
 function catmullRomPoints(control: Vec2[], samplesPerSeg: number): Vec2[] {
   const out: Vec2[] = [];
+  const tj = (ti: number, pi: Vec2, pj: Vec2) => {
+    const dx = pj.x - pi.x;
+    const dz = pj.z - pi.z;
+    const d = Math.sqrt(Math.hypot(dx, dz));
+    return ti + Math.max(0.001, d);
+  };
+  const lerpPt = (a: Vec2, b: Vec2, t: number): Vec2 => ({
+    x: a.x + (b.x - a.x) * t,
+    z: a.z + (b.z - a.z) * t,
+  });
   for (let i = 0; i < control.length - 1; i++) {
-    const p0 = control[Math.max(0, i - 1)];
     const p1 = control[i];
     const p2 = control[i + 1];
-    const p3 = control[Math.min(control.length - 1, i + 2)];
+    const p0 = i > 0 ? control[i - 1] : { x: p1.x * 2 - p2.x, z: p1.z * 2 - p2.z };
+    const p3 = i + 2 < control.length ? control[i + 2] : { x: p2.x * 2 - p1.x, z: p2.z * 2 - p1.z };
+
+    const t0 = 0;
+    const t1 = tj(t0, p0, p1);
+    const t2 = tj(t1, p1, p2);
+    const t3 = tj(t2, p2, p3);
+
     for (let j = 0; j < samplesPerSeg; j++) {
-      const t = j / samplesPerSeg;
-      const t2 = t * t;
-      const t3 = t2 * t;
-      const x =
-        0.5 *
-        (2 * p1.x +
-          (-p0.x + p2.x) * t +
-          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
-          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-      const z =
-        0.5 *
-        (2 * p1.z +
-          (-p0.z + p2.z) * t +
-          (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
-          (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3);
-      out.push({ x, z });
+      const t = t1 + (j / samplesPerSeg) * (t2 - t1);
+      const a1 = lerpPt(p0, p1, (t - t0) / (t1 - t0));
+      const a2 = lerpPt(p1, p2, (t - t1) / (t2 - t1));
+      const a3 = lerpPt(p2, p3, (t - t2) / (t3 - t2));
+      const b1 = lerpPt(a1, a2, (t - t0) / (t2 - t0));
+      const b2 = lerpPt(a2, a3, (t - t1) / (t3 - t1));
+      out.push(lerpPt(b1, b2, (t - t1) / (t2 - t1)));
     }
   }
   out.push(control[control.length - 1]);
@@ -226,9 +235,9 @@ export class CorridorWorld implements WorldRuntime {
       });
     }
 
-    // 1. Формируем сплайны основных трасс, съездов и кольцевой дороги Москвы
+    // 1. Формируем сплайны основных трасс, съездов, кольцевой и городских проспектов
     for (const road of manifest.roads) {
-      const pts = catmullRomPoints(road.nodes, 14);
+      const pts = this.snapPointsToBridges(catmullRomPoints(road.nodes, 14));
       this.roadPolylinesWorld.push(pts);
       this.roadMeshDefs.push({
         id: road.id,
@@ -242,8 +251,42 @@ export class CorridorWorld implements WorldRuntime {
         isRing: false,
         nodes: pts,
       });
-      this.registerRoadPolyline(pts, road.widthM, road.shoulderM, road.surface, road.roadClass);
+      this.registerRoadPolyline(road.id, pts, road.widthM, road.shoulderM, road.surface, road.roadClass);
     }
+
+    const addLinearRoad = (
+      id: string,
+      x0: number,
+      z0: number,
+      x1: number,
+      z1: number,
+      widthM: number,
+      shoulderM: number,
+      hasStreetLamps: boolean
+    ) => {
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      const steps = Math.max(4, Math.ceil(len / 28));
+      const pts: Vec2[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        pts.push({ x: x0 + (x1 - x0) * t, z: z0 + (z1 - z0) * t });
+      }
+      const snapped = this.snapPointsToBridges(pts);
+      this.roadPolylinesWorld.push(snapped);
+      this.roadMeshDefs.push({
+        id,
+        roadClass: 'city_avenue',
+        surface: 'asphalt',
+        widthM,
+        shoulderM,
+        hasGuardrail: false,
+        hasStreetLamps,
+        hasPowerLine: false,
+        isRing: false,
+        nodes: snapped,
+      });
+      this.registerRoadPolyline(id, snapped, widthM, shoulderM, 'asphalt', 'city_avenue');
+    };
 
     for (const city of manifest.cities) {
       if (city.hasRingRoad && city.ringRadiusM) {
@@ -263,13 +306,28 @@ export class CorridorWorld implements WorldRuntime {
           surface: 'asphalt',
           widthM: 14.0,
           shoulderM: 2.2,
-          hasGuardrail: true,
+          hasGuardrail: false,
           hasStreetLamps: true,
           hasPowerLine: false,
           isRing: true,
           nodes: ringPts,
         });
-        this.registerRoadPolyline(ringPts, 14.0, 2.2, 'asphalt', 'highway_4lane');
+        this.registerRoadPolyline(`${city.id}_ring`, ringPts, 14.0, 2.2, 'asphalt', 'highway_4lane');
+      }
+
+      // Городские проспекты регистрируются как реальные дороги (ровный рельеф, асфальт для физики, защита от зданий/фонарей)
+      if (city.id === 'moscow') {
+        const r = (city.ringRadiusM ?? 920) - 4;
+        addLinearRoad('msk_ave_ew', city.centerX - r, city.centerZ, city.centerX + r, city.centerZ, 16.0, 2.0, true);
+        addLinearRoad('msk_ave_ns', city.centerX, city.centerZ - r, city.centerX, city.centerZ + r, 16.0, 2.0, true);
+        addLinearRoad('msk_ave_n', city.centerX - 780, city.centerZ - 440, city.centerX + 780, city.centerZ - 440, 12.0, 1.5, true);
+        addLinearRoad('msk_ave_s', city.centerX - 780, city.centerZ + 440, city.centerX + 780, city.centerZ + 440, 12.0, 1.5, true);
+      } else if (city.id === 'kamen_na_obi') {
+        addLinearRoad('kamen_ave_ew', city.centerX - 360, city.centerZ, city.centerX + 165, city.centerZ, 11.0, 1.4, true);
+        addLinearRoad('kamen_ave_ns', city.centerX - 60, city.centerZ - 260, city.centerX - 60, city.centerZ + 260, 11.0, 1.4, true);
+      } else {
+        addLinearRoad('vl_ave_ew', city.centerX - 420, city.centerZ, city.centerX + 55, city.centerZ, 12.5, 1.5, true);
+        addLinearRoad('vl_ave_ns', city.centerX - 80, city.centerZ - 260, city.centerX - 80, city.centerZ + 260, 11.5, 1.4, true);
       }
     }
 
@@ -279,7 +337,36 @@ export class CorridorWorld implements WorldRuntime {
     }
   }
 
+  // Жёстко центрируем сплайн дороги по оси любого моста и его подходов (исключает уход трассы мимо моста!)
+  private snapPointsToBridges(pts: Vec2[]): Vec2[] {
+    if (this.bridgeMeta.length === 0) return pts;
+    return pts.map((p) => {
+      let wx = p.x;
+      let wz = p.z;
+      for (let i = 0; i < this.bridgeMeta.length; i++) {
+        const br = this.bridgeMeta[i];
+        const dx = wx - br.x;
+        const dz = wz - br.z;
+        const lx = dx * br.cos - dz * br.sin;
+        const lz = dx * br.sin + dz * br.cos;
+        const absLx = Math.abs(lx);
+        const absLz = Math.abs(lz);
+        const snapRangeZ = br.halfL + 95;
+        if (absLz < snapRangeZ && absLx < 52) {
+          const blend = absLz <= br.halfL + 20 ? 1 : 1 - smooth((absLz - (br.halfL + 20)) / 75);
+          const targetLx = lx * (1 - blend);
+          const invCos = br.cos;
+          const invSin = -br.sin;
+          wx = br.x + targetLx * invCos - lz * invSin;
+          wz = br.z + targetLx * invSin + lz * invCos;
+        }
+      }
+      return { x: wx, z: wz };
+    });
+  }
+
   private registerRoadPolyline(
+    roadId: string,
     poly: Vec2[],
     width: number,
     shoulder: number,
@@ -298,6 +385,7 @@ export class CorridorWorld implements WorldRuntime {
       const by = this.sampleRoadCenterElevation(b.x, b.z);
       const segIdx = this.roadSegments.length;
       this.roadSegments.push({
+        roadId,
         ax: a.x,
         az: a.z,
         bx: b.x,
@@ -523,10 +611,10 @@ export class CorridorWorld implements WorldRuntime {
       const lz = dx * br.sin + dz * br.cos;
       const absLx = Math.abs(lx);
       const absLz = Math.abs(lz);
-      if (absLx < br.halfW + 14 && absLz < br.halfL + 42) {
-        const zBlend = 1 - smooth(Math.max(0, absLz - br.halfL) / 42);
-        const xBlend = 1 - smooth(Math.max(0, absLx - (br.halfW + 0.5)) / 13.5);
-        const onDeck = absLx <= br.halfW + 0.25 && absLz <= br.halfL + 1.5;
+      if (absLx < br.halfW + 14 && absLz < br.halfL + 160) {
+        const zBlend = absLz <= br.halfL + 3 ? 1 : 1 - smooth((absLz - (br.halfL + 3)) / 157);
+        const xBlend = 1 - smooth(Math.max(0, absLx - (br.halfW + 1.2)) / 12.8);
+        const onDeck = absLx <= br.halfW + 0.5 && absLz <= br.halfL + 2.0;
         return {
           deckY: br.deckY,
           blend: zBlend * xBlend,
@@ -584,22 +672,24 @@ export class CorridorWorld implements WorldRuntime {
       h = h * (1 - water.factor) + targetWaterY * water.factor;
     }
 
-    // Плавная врезка земляного полотна трассы (без ступенек и поперечных бугров)
+    // Плавная врезка земляного полотна трассы (в створе мостов и их подходов вода НЕ размывает насыпь!)
+    const inBridgeCorridor = this.isNearBridgeWorld(wx, wz, 165, 22);
     const road = this.queryNearestRoad(wx, wz);
     if (road) {
       const half = road.width * 0.5 + road.shoulder;
       const fadeOuter = half + 22;
       if (road.dist < fadeOuter) {
         const t = road.dist <= half ? 1 : 1 - smooth((road.dist - half) / 22);
-        const mask = water.factor > 0.5 ? t * (1 - water.factor) : t;
+        const mask = inBridgeCorridor || water.factor <= 0.5 ? t : t * (1 - water.factor);
         h = h * (1 - mask) + road.roadY * mask;
       }
     }
 
-    // Настил и подходы мостов через Обь и бухту (приоритет над водой!)
+    // Жёсткая фиксация плоскости настила самого моста (подходы плавно ведёт sampleRoadCenterElevation без ступенек)
     const bridge = this.findBridgeAtWorld(wx, wz);
     if (bridge) {
-      h = h * (1 - bridge.blend) + bridge.deckY * bridge.blend;
+      const deckBlend = bridge.onDeck ? 1 : bridge.blend;
+      h = h * (1 - deckBlend) + bridge.deckY * deckBlend;
     }
 
     return h;
@@ -844,6 +934,63 @@ export class CorridorWorld implements WorldRuntime {
     return { dist: r.dist, width: r.width, shoulder: r.shoulder };
   }
 
+  // Возвращает ближайшую точку на ЛЮБОЙ другой дороге (исключая текущую) — защита перекрёстков и съездов
+  public getOtherRoadDistWorld(wx: number, wz: number, excludeRoadId: string): number {
+    const cx = Math.floor(wx / this.roadCellSize);
+    const cz = Math.floor(wz / this.roadCellSize);
+    let best = Infinity;
+    for (let oz = -1; oz <= 1; oz++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const bucket = this.roadGrid.get(`${cx + ox}:${cz + oz}`);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const s = this.roadSegments[bucket[i]];
+          if (s.roadId === excludeRoadId) continue;
+          let t = ((wx - s.ax) * s.dx + (wz - s.az) * s.dz) / s.lenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const d = Math.hypot(wx - (s.ax + s.dx * t), wz - (s.az + s.dz * t)) - (s.width * 0.5 + s.shoulder);
+          if (d < best) best = d;
+        }
+      }
+    }
+    return best;
+  }
+
+  public getNearestRoadPointWorld(wx: number, wz: number): { x: number; z: number; dist: number; width: number; shoulder: number } | null {
+    const cx = Math.floor(wx / this.roadCellSize);
+    const cz = Math.floor(wz / this.roadCellSize);
+    let bestDist = Infinity;
+    let bestX = wx;
+    let bestZ = wz;
+    let bestW = 0;
+    let bestS = 0;
+    for (let oz = -2; oz <= 2; oz++) {
+      for (let ox = -2; ox <= 2; ox++) {
+        const bucket = this.roadGrid.get(`${cx + ox}:${cz + oz}`);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const s = this.roadSegments[bucket[i]];
+          let t = ((wx - s.ax) * s.dx + (wz - s.az) * s.dz) / s.lenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const px = s.ax + s.dx * t;
+          const pz = s.az + s.dz * t;
+          const d = Math.hypot(wx - px, wz - pz);
+          if (d < bestDist) {
+            bestDist = d;
+            bestX = px;
+            bestZ = pz;
+            bestW = s.width;
+            bestS = s.shoulder;
+          }
+        }
+      }
+    }
+    if (!Number.isFinite(bestDist)) return null;
+    return { x: bestX, z: bestZ, dist: bestDist, width: bestW, shoulder: bestS };
+  }
+
   public isInsideWaterWorld(wx: number, wz: number, margin = 0.25): boolean {
     return this.waterFactorWorld(wx, wz).factor > margin;
   }
@@ -851,6 +998,30 @@ export class CorridorWorld implements WorldRuntime {
   public isOnBridgeWorld(wx: number, wz: number): boolean {
     const br = this.findBridgeAtWorld(wx, wz);
     return br !== null && br.onDeck;
+  }
+
+  public isNearBridgeWorld(wx: number, wz: number, padLenM = 36, padWidthM = 16): boolean {
+    for (let i = 0; i < this.bridgeMeta.length; i++) {
+      const br = this.bridgeMeta[i];
+      const dx = wx - br.x;
+      const dz = wz - br.z;
+      const lx = dx * br.cos - dz * br.sin;
+      const lz = dx * br.sin + dz * br.cos;
+      if (Math.abs(lx) < br.halfW + padWidthM && Math.abs(lz) < br.halfL + padLenM) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public isInsideCityWorld(wx: number, wz: number, radiusScale = 0.92): boolean {
+    for (let i = 0; i < this.manifest.cities.length; i++) {
+      const c = this.manifest.cities[i];
+      if (Math.hypot(wx - c.centerX, wz - c.centerZ) < c.radiusM * radiusScale) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public getRoadEventAt(_localX: number, _localZ: number): RoadEventData | null {

@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { BaseModal } from './components/BaseModal';
 import { DebugPanel } from './components/DebugPanel';
 import { HudOverlay } from './components/HudOverlay';
+import { MultiplayerModal } from './components/MultiplayerModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TaigaGameEngine } from './game/engine';
+import type { MpUiSnapshot } from './game/multiplayerClient';
 import type { HudSnapshot, SaveState } from './game/types';
 
 export default function App() {
@@ -13,7 +15,9 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [save, setSave] = useState<SaveState | null>(null);
+  const [mpSnap, setMpSnap] = useState<MpUiSnapshot | null>(null);
   const [debugOpen, setDebugOpen] = useState(false);
+  const [mpOpen, setMpOpen] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -33,8 +37,10 @@ export default function App() {
     const engine = new TaigaGameEngine(el, {
       onHudUpdate: (snap) => setHud(snap),
       onSaveUpdate: (s) => setSave(s),
+      onMpUpdate: (m) => setMpSnap(m),
     });
     engineRef.current = engine;
+    setMpSnap(engine.getMpUiSnapshot());
 
     return () => {
       engine.dispose();
@@ -43,6 +49,8 @@ export default function App() {
   }, []);
 
   const engine = engineRef.current;
+  const mpConnected = mpSnap?.status === 'connected';
+  const mpPlayerCount = mpSnap?.playerCount ?? 0;
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#0b1220]">
@@ -57,11 +65,14 @@ export default function App() {
               worldMode={save.worldMode}
               currentPreset={save.graphics.preset}
               isSoftwareGl={hud.isSoftwareGl}
+              mpConnected={mpConnected}
+              mpPlayerCount={mpPlayerCount}
               onSelectWorldMode={(m) => engine.setWorldMode(m)}
               onSelectPreset={(p) => engine.setPreset(p)}
               onStart={() => engine.startGame()}
               onOpenBase={() => engine.setPhase('base')}
               onOpenSettings={() => engine.setPhase('paused')}
+              onOpenMultiplayer={() => setMpOpen(true)}
             />
           )}
 
@@ -71,8 +82,11 @@ export default function App() {
               roads={engine.getRoadPolylines()}
               roadEvents={engine.getRoadEvents()}
               muted={save.audio.muted}
+              mpConnected={mpConnected}
+              mpPlayerCount={mpPlayerCount}
               onOpenPause={() => engine.setPhase('paused')}
               onOpenBase={() => engine.setPhase('base')}
+              onOpenMultiplayer={() => setMpOpen(true)}
               onCycleCamera={() => engine.cycleCamera()}
               onCycleTime={() => engine.cycleTimeOfDay()}
               onCycleWeather={() => engine.cycleWeather()}
@@ -97,6 +111,8 @@ export default function App() {
               onToggleTrailer={() => engine.toggleTrailer()}
               onPaint={(hex) => engine.paintVehicle(hex)}
               onBuyUpgrade={(id) => engine.buyUpgrade(id)}
+              onUpdateTuning={(patch) => engine.updateTuning(patch)}
+              onResetTuning={() => engine.resetTuning()}
             />
           )}
 
@@ -123,6 +139,17 @@ export default function App() {
               onOpenDebug={() => setDebugOpen(true)}
             />
           )}
+
+          <MultiplayerModal
+            open={mpOpen}
+            mp={mpSnap}
+            onClose={() => setMpOpen(false)}
+            onConnect={(nick, code) => engine.mpConnect(nick, code)}
+            onDisconnect={() => engine.mpDisconnect()}
+            onRefreshInfo={() => engine.mpRefreshInfo()}
+            onSetRoomSettings={(patch) => engine.mpSetRoomSettings(patch)}
+            onTeleportToPlayer={(id) => engine.mpTeleportToPlayer(id)}
+          />
 
           <DebugPanel
             open={debugOpen}

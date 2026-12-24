@@ -6,6 +6,8 @@ import { fileURLToPath } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   clampNum,
+  MP_CHAT_COOLDOWN_MS,
+  MP_CHAT_HISTORY_LIMIT,
   MP_COLLISION_COOLDOWN_MS,
   MP_DEFAULT_ROOM,
   MP_MAX_MSG_BYTES,
@@ -14,6 +16,7 @@ import {
   MP_WS_PATH,
   packCompactState,
   resolveCarPairCollision,
+  sanitizeChatText,
   sanitizeColor,
   sanitizeNickname,
   sanitizeRoomCode,
@@ -24,6 +27,7 @@ import {
   unpackCompactState,
   type ClientToServerMsg,
   type MpCarState,
+  type MpChatMessage,
   type MpCompactState,
   type MpPlayerProfile,
   type MpRoomInfo,
@@ -52,6 +56,7 @@ interface ConnectedPlayer {
   msgWindowStart: number;
   msgCount: number;
   profileCount: number;
+  lastChatAt: number;
 }
 
 interface RoomState {
@@ -61,11 +66,13 @@ interface RoomState {
   hostId: string | null;
   players: Map<string, ConnectedPlayer>;
   pairCooldowns: Map<string, number>;
+  chatHistory: MpChatMessage[];
 }
 
 const playersById = new Map<string, ConnectedPlayer>();
 const rooms = new Map<string, RoomState>();
 let nextPlayerSeq = 1;
+let nextChatSeq = 1;
 
 const serverStartedAt = Date.now();
 let serverWsBytesIn = 0;
@@ -94,6 +101,7 @@ function getOrCreateRoom(code: string, worldMode: WorldModeId): RoomState {
       hostId: null,
       players: new Map(),
       pairCooldowns: new Map(),
+      chatHistory: [],
     };
     rooms.set(code, room);
   }
@@ -364,6 +372,7 @@ function handleMessage(player: ConnectedPlayer, rawText: string): void {
       room: getRoomInfo(room),
       players: playersList,
       states: statesList,
+      chatHistory: room.chatHistory,
       serverTs: now,
     });
 
@@ -411,6 +420,27 @@ function handleMessage(player: ConnectedPlayer, rawText: string): void {
       room: getRoomInfo(room),
       players: Array.from(room.players.values()).map((p) => p.profile),
     });
+    return;
+  }
+
+  if (parsed.type === 'chat') {
+    if (now - player.lastChatAt < MP_CHAT_COOLDOWN_MS) return;
+    const text = sanitizeChatText(parsed.text);
+    if (!text) return;
+    player.lastChatAt = now;
+    const message: MpChatMessage = {
+      id: `m${nextChatSeq++}`,
+      playerId: player.id,
+      name: player.profile.name,
+      color: player.profile.color,
+      text,
+      ts: now,
+    };
+    room.chatHistory.push(message);
+    if (room.chatHistory.length > MP_CHAT_HISTORY_LIMIT) {
+      room.chatHistory.shift();
+    }
+    broadcastRoom(room, { type: 'chat:msg', message });
     return;
   }
 
@@ -502,6 +532,7 @@ async function startServer(): Promise<void> {
       msgWindowStart: now,
       msgCount: 0,
       profileCount: 0,
+      lastChatAt: 0,
     };
     playersById.set(id, player);
 

@@ -9,10 +9,13 @@ import { WebSocket, WebSocketServer } from "ws";
 // src/shared/multiplayerProtocol.ts
 var MP_MAX_PLAYERS = 10;
 var MP_DEFAULT_ROOM = "taiga";
-var MP_TICK_HZ = 30;
+var MP_TICK_HZ = 15;
 var MP_WS_PATH = "/ws";
 var MP_MAX_MSG_BYTES = 16384;
 var MP_COLLISION_COOLDOWN_MS = 110;
+var MP_CHAT_MAX_LEN = 160;
+var MP_CHAT_COOLDOWN_MS = 550;
+var MP_CHAT_HISTORY_LIMIT = 25;
 var MP_VALID_VEHICLES = [
   "niva",
   "zhiguli",
@@ -58,6 +61,141 @@ var MP_VEHICLE_DIMS = {
   zil131: { length: 7.04, width: 2.48, height: 2.97, massKg: 6700 },
   kamaz4310: { length: 7.65, width: 2.5, height: 3.1, massKg: 8400 }
 };
+function packCompactState(s, ageMs = 0) {
+  const flags = (s.braking ? 1 : 0) | (s.reversing ? 2 : 0) | (s.chainsEquipped ? 4 : 0) | (s.trailerAttached ? 8 : 0) | (s.lightMode & 3) << 4;
+  const sp = s.wheelSprings;
+  const arr = [
+    Math.round(s.x * 100),
+    Math.round(s.y * 100),
+    Math.round(s.z * 100),
+    Math.round(s.qx * 1e3),
+    Math.round(s.qy * 1e3),
+    Math.round(s.qz * 1e3),
+    Math.round(s.qw * 1e3),
+    Math.round(s.vx * 10),
+    Math.round(s.vy * 10),
+    Math.round(s.vz * 10),
+    Math.round(s.angVelY * 100),
+    Math.round(s.speedKmh),
+    Math.round(s.steerAngle * 100),
+    Math.round(s.rpm * 0.1),
+    Math.round(s.gear),
+    flags,
+    sp ? Math.round(sp[0] * 1e3) : 330,
+    sp ? Math.round(sp[1] * 1e3) : 330,
+    sp ? Math.round(sp[2] * 1e3) : 330,
+    sp ? Math.round(sp[3] * 1e3) : 330,
+    Math.max(0, Math.min(5e3, Math.round(ageMs)))
+  ];
+  if (s.trailerAttached) {
+    arr.push(
+      Math.round(s.trailerX * 100),
+      Math.round(s.trailerY * 100),
+      Math.round(s.trailerZ * 100),
+      Math.round(s.trailerQx * 1e3),
+      Math.round(s.trailerQy * 1e3),
+      Math.round(s.trailerQz * 1e3),
+      Math.round(s.trailerQw * 1e3)
+    );
+  }
+  return arr;
+}
+function unpackCompactState(id, arr, serverTs) {
+  if (!Array.isArray(arr) || arr.length < 21) return null;
+  const x = clampNum(arr[0], -3e5, 25e5, NaN) * 0.01;
+  const y = clampNum(arr[1], -8e3, 4e4, NaN) * 0.01;
+  const z = clampNum(arr[2], -35e4, 35e4, NaN) * 0.01;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+  let qx = clampNum(arr[3], -1100, 1100, 0) * 1e-3;
+  let qy = clampNum(arr[4], -1100, 1100, 0) * 1e-3;
+  let qz = clampNum(arr[5], -1100, 1100, 0) * 1e-3;
+  let qw = clampNum(arr[6], -1100, 1100, 1) * 1e-3;
+  const qLen = Math.hypot(qx, qy, qz, qw);
+  if (qLen < 1e-3) {
+    qx = 0;
+    qy = 0;
+    qz = 0;
+    qw = 1;
+  } else {
+    qx /= qLen;
+    qy /= qLen;
+    qz /= qLen;
+    qw /= qLen;
+  }
+  const flags = Math.round(clampNum(arr[15], 0, 63, 0));
+  const braking = (flags & 1) !== 0;
+  const reversing = (flags & 2) !== 0;
+  const chainsEquipped = (flags & 4) !== 0;
+  const trailerAttached = (flags & 8) !== 0;
+  const lmRaw = flags >> 4 & 3;
+  const lightMode = lmRaw >= 2 ? 2 : lmRaw >= 1 ? 1 : 0;
+  let trailerX = x;
+  let trailerY = y;
+  let trailerZ = z;
+  let trailerQx = 0;
+  let trailerQy = 0;
+  let trailerQz = 0;
+  let trailerQw = 1;
+  if (trailerAttached && arr.length >= 28) {
+    trailerX = clampNum(arr[21], -3e5, 25e5, arr[0]) * 0.01;
+    trailerY = clampNum(arr[22], -8e3, 4e4, arr[1]) * 0.01;
+    trailerZ = clampNum(arr[23], -35e4, 35e4, arr[2]) * 0.01;
+    trailerQx = clampNum(arr[24], -1100, 1100, 0) * 1e-3;
+    trailerQy = clampNum(arr[25], -1100, 1100, 0) * 1e-3;
+    trailerQz = clampNum(arr[26], -1100, 1100, 0) * 1e-3;
+    trailerQw = clampNum(arr[27], -1100, 1100, 1) * 1e-3;
+    const tqLen = Math.hypot(trailerQx, trailerQy, trailerQz, trailerQw);
+    if (tqLen < 1e-3) {
+      trailerQx = 0;
+      trailerQy = 0;
+      trailerQz = 0;
+      trailerQw = 1;
+    } else {
+      trailerQx /= tqLen;
+      trailerQy /= tqLen;
+      trailerQz /= tqLen;
+      trailerQw /= tqLen;
+    }
+  }
+  const ageMs = clampNum(arr[20], 0, 5e3, 0);
+  return {
+    id,
+    x,
+    y,
+    z,
+    qx,
+    qy,
+    qz,
+    qw,
+    vx: clampNum(arr[7], -900, 900, 0) * 0.1,
+    vy: clampNum(arr[8], -600, 600, 0) * 0.1,
+    vz: clampNum(arr[9], -900, 900, 0) * 0.1,
+    angVelY: clampNum(arr[10], -1e3, 1e3, 0) * 0.01,
+    speedKmh: clampNum(arr[11], -180, 260, 0),
+    steerAngle: clampNum(arr[12], -110, 110, 0) * 0.01,
+    rpm: clampNum(arr[13], 0, 1e3, 90) * 10,
+    gear: Math.round(clampNum(arr[14], -1, 6, 0)),
+    braking,
+    reversing,
+    lightMode,
+    chainsEquipped,
+    trailerAttached,
+    trailerX,
+    trailerY,
+    trailerZ,
+    trailerQx,
+    trailerQy,
+    trailerQz,
+    trailerQw,
+    wheelSprings: [
+      clampNum(arr[16], 0, 1500, 330) * 1e-3,
+      clampNum(arr[17], 0, 1500, 330) * 1e-3,
+      clampNum(arr[18], 0, 1500, 330) * 1e-3,
+      clampNum(arr[19], 0, 1500, 330) * 1e-3
+    ],
+    t: Math.max(0, serverTs - ageMs)
+  };
+}
 function clampNum(val, min, max, fallback) {
   const n = typeof val === "number" ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -72,6 +210,10 @@ function sanitizeNickname(raw, fallback = "\u0412\u043E\u0434\u0438\u0442\u0435\
   if (typeof raw !== "string") return fallback;
   const cleaned = raw.replace(/[\u0000-\u001F\u007F<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 20);
   return cleaned.length > 0 ? cleaned : fallback;
+}
+function sanitizeChatText(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[\u0000-\u001F\u007F<>]/g, "").replace(/\s+/g, " ").trim().slice(0, MP_CHAT_MAX_LEN);
 }
 function sanitizeColor(raw, fallback = "#b91c1c") {
   if (typeof raw !== "string") return fallback;
@@ -286,6 +428,22 @@ var IS_PROD = process.env.NODE_ENV === "production";
 var playersById = /* @__PURE__ */ new Map();
 var rooms = /* @__PURE__ */ new Map();
 var nextPlayerSeq = 1;
+var nextChatSeq = 1;
+var serverStartedAt = Date.now();
+var serverWsBytesIn = 0;
+var serverWsBytesOut = 0;
+var serverWsMsgsIn = 0;
+var serverWsMsgsOut = 0;
+function getServerTraffic() {
+  return {
+    uptimeSec: Math.max(0, Math.floor((Date.now() - serverStartedAt) / 1e3)),
+    bytesIn: serverWsBytesIn,
+    bytesOut: serverWsBytesOut,
+    totalBytes: serverWsBytesIn + serverWsBytesOut,
+    msgsIn: serverWsMsgsIn,
+    msgsOut: serverWsMsgsOut
+  };
+}
 function getOrCreateRoom(code, worldMode) {
   let room = rooms.get(code);
   if (!room) {
@@ -295,7 +453,8 @@ function getOrCreateRoom(code, worldMode) {
       collisionsEnabled: true,
       hostId: null,
       players: /* @__PURE__ */ new Map(),
-      pairCooldowns: /* @__PURE__ */ new Map()
+      pairCooldowns: /* @__PURE__ */ new Map(),
+      chatHistory: []
     };
     rooms.set(code, room);
   }
@@ -330,14 +489,20 @@ function getLanUrls(port) {
 }
 function sendJson(ws, msg) {
   if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
+    const payload = JSON.stringify(msg);
+    serverWsBytesOut += Buffer.byteLength(payload, "utf8");
+    serverWsMsgsOut++;
+    ws.send(payload);
   }
 }
 function broadcastRoom(room, msg, excludeId) {
   const payload = JSON.stringify(msg);
+  const byteLen = Buffer.byteLength(payload, "utf8");
   for (const p of room.players.values()) {
     if (excludeId && p.id === excludeId) continue;
     if (p.ws.readyState === WebSocket.OPEN) {
+      serverWsBytesOut += byteLen;
+      serverWsMsgsOut++;
       p.ws.send(payload);
     }
   }
@@ -474,10 +639,26 @@ function handleMessage(player, rawText) {
   } catch {
     return;
   }
-  if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") return;
+  if (Array.isArray(parsed) && parsed[0] === "s" && Array.isArray(parsed[1])) {
+    if (!player.roomCode) return;
+    const nextState = unpackCompactState(player.id, parsed[1], now);
+    if (nextState) {
+      nextState.t = now;
+      player.state = nextState;
+      player.stateDirty = true;
+      player.lastStateAt = now;
+    }
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.type !== "string") return;
   if (parsed.type === "ping") {
     const clientTs = clampNum(parsed.clientTs, 0, Number.MAX_SAFE_INTEGER, now);
-    sendJson(player.ws, { type: "pong", clientTs, serverTs: now });
+    sendJson(player.ws, {
+      type: "pong",
+      clientTs,
+      serverTs: now,
+      serverTraffic: getServerTraffic()
+    });
     return;
   }
   if (parsed.type === "join") {
@@ -513,6 +694,8 @@ function handleMessage(player, rawText) {
       pingMs: 0
     };
     player.state = null;
+    player.stateDirty = false;
+    player.lastBroadcastAt = 0;
     room2.players.set(player.id, player);
     const playersList = Array.from(room2.players.values()).map((p) => p.profile);
     const statesList = Array.from(room2.players.values()).map((p) => p.state).filter((s) => s !== null);
@@ -522,6 +705,7 @@ function handleMessage(player, rawText) {
       room: getRoomInfo(room2),
       players: playersList,
       states: statesList,
+      chatHistory: room2.chatHistory,
       serverTs: now
     });
     broadcastRoom(room2, { type: "player:joined", player: player.profile }, player.id);
@@ -566,11 +750,32 @@ function handleMessage(player, rawText) {
     });
     return;
   }
+  if (parsed.type === "chat") {
+    if (now - player.lastChatAt < MP_CHAT_COOLDOWN_MS) return;
+    const text = sanitizeChatText(parsed.text);
+    if (!text) return;
+    player.lastChatAt = now;
+    const message = {
+      id: `m${nextChatSeq++}`,
+      playerId: player.id,
+      name: player.profile.name,
+      color: player.profile.color,
+      text,
+      ts: now
+    };
+    room.chatHistory.push(message);
+    if (room.chatHistory.length > MP_CHAT_HISTORY_LIMIT) {
+      room.chatHistory.shift();
+    }
+    broadcastRoom(room, { type: "chat:msg", message });
+    return;
+  }
   if (parsed.type === "state") {
     if (!parsed.state || typeof parsed.state !== "object") return;
     const nextState = sanitizeIncomingState(player.id, parsed.state, player.state);
     if (nextState) {
       player.state = nextState;
+      player.stateDirty = true;
       player.lastStateAt = now;
     }
   }
@@ -584,7 +789,8 @@ async function startServer() {
       ok: true,
       players: playersById.size,
       maxPlayers: MP_MAX_PLAYERS,
-      rooms: rooms.size
+      rooms: rooms.size,
+      traffic: getServerTraffic()
     });
   });
   app.get("/api/mp/info", (_req, res) => {
@@ -597,7 +803,8 @@ async function startServer() {
       activePlayers: playersById.size,
       rooms: roomList,
       lanUrls: getLanUrls(PORT),
-      port: PORT
+      port: PORT,
+      traffic: getServerTraffic()
     };
     res.json(payload);
   });
@@ -634,15 +841,21 @@ async function startServer() {
         pingMs: 0
       },
       state: null,
+      stateDirty: false,
+      lastBroadcastAt: 0,
       lastStateAt: 0,
       lastSeenAt: now,
       msgWindowStart: now,
       msgCount: 0,
-      profileCount: 0
+      profileCount: 0,
+      lastChatAt: 0
     };
     playersById.set(id, player);
     ws.on("message", (data) => {
-      handleMessage(player, data.toString());
+      const rawText = data.toString();
+      serverWsBytesIn += Buffer.byteLength(rawText, "utf8");
+      serverWsMsgsIn++;
+      handleMessage(player, rawText);
     });
     ws.on("close", () => {
       removePlayerFromRoom(player);
@@ -668,16 +881,40 @@ async function startServer() {
     for (const room of rooms.values()) {
       if (room.players.size === 0) continue;
       const activePlayers = Array.from(room.players.values());
-      const states = [];
+      const dirtyEntries = [];
       for (const p of activePlayers) {
-        if (p.state) states.push(p.state);
+        if (!p.state) continue;
+        if (p.stateDirty || now - p.lastBroadcastAt >= 3e3) {
+          dirtyEntries.push({
+            id: p.id,
+            tuple: packCompactState(p.state, now - p.state.t),
+            player: p
+          });
+        }
       }
-      if (states.length > 0) {
-        broadcastRoom(room, {
-          type: "state:batch",
-          states,
-          serverTs: now
-        });
+      if (dirtyEntries.length > 0 && activePlayers.length >= 2) {
+        for (const recipient of activePlayers) {
+          if (recipient.ws.readyState !== WebSocket.OPEN) continue;
+          const items = [];
+          for (const e of dirtyEntries) {
+            if (e.id === recipient.id) continue;
+            items.push([e.id, e.tuple]);
+          }
+          if (items.length === 0) continue;
+          const payload = JSON.stringify(["b", now, items]);
+          serverWsBytesOut += Buffer.byteLength(payload, "utf8");
+          serverWsMsgsOut++;
+          recipient.ws.send(payload);
+        }
+        for (const e of dirtyEntries) {
+          e.player.stateDirty = false;
+          e.player.lastBroadcastAt = now;
+        }
+      } else if (dirtyEntries.length > 0) {
+        for (const e of dirtyEntries) {
+          e.player.stateDirty = false;
+          e.player.lastBroadcastAt = now;
+        }
       }
       if (room.collisionsEnabled && activePlayers.length >= 2) {
         for (let i = 0; i < activePlayers.length; i++) {

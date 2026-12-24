@@ -4,11 +4,13 @@ import {
   MP_MAX_PLAYERS,
   MP_WS_PATH,
   packCompactState,
+  sanitizeChatText,
   sanitizeNickname,
   sanitizeRoomCode,
   unpackCompactState,
   type ClientToServerMsg,
   type MpCarState,
+  type MpChatMessage,
   type MpCollisionPayload,
   type MpPlayerProfile,
   type MpRoomInfo,
@@ -46,6 +48,7 @@ export interface MpUiSnapshot extends MpNetworkMetrics {
   rooms: MpRoomInfo[];
   lanUrls: string[];
   serverActivePlayers: number;
+  chatMessages: MpChatMessage[];
 }
 
 export interface RemoteBufferedCar {
@@ -148,6 +151,7 @@ export class MultiplayerClient {
   private lanUrls: string[] = [];
   private serverActivePlayers = 0;
   private serverRooms: MpRoomInfo[] = [];
+  private chatMessages: MpChatMessage[] = [];
   private readonly cb: MultiplayerCallbacks;
 
   constructor(cb: MultiplayerCallbacks = {}) {
@@ -236,6 +240,7 @@ export class MultiplayerClient {
     this.clientBytesTx = 0;
     this.clientBytesRx = 0;
     this.lastSentState = null;
+    this.chatMessages = [];
     this.emitUi(true);
   }
 
@@ -251,6 +256,14 @@ export class MultiplayerClient {
   public sendRoomSettings(patch: { worldMode?: WorldModeId; collisionsEnabled?: boolean }): void {
     if (!this.isConnected()) return;
     this.send({ type: 'room:settings', ...patch });
+  }
+
+  public sendChat(rawText: string): boolean {
+    if (!this.isConnected()) return false;
+    const text = sanitizeChatText(rawText);
+    if (!text) return false;
+    this.send({ type: 'chat', text });
+    return true;
   }
 
   public maybeSendState(state: Omit<MpCarState, 'id'>, isMoving: boolean): void {
@@ -297,6 +310,7 @@ export class MultiplayerClient {
       rooms: this.serverRooms,
       lanUrls: this.lanUrls,
       serverActivePlayers: this.serverActivePlayers,
+      chatMessages: this.chatMessages,
     };
   }
 
@@ -445,6 +459,7 @@ export class MultiplayerClient {
           this.pushBufferedState(entry, s, nowPerf);
         }
       }
+      this.chatMessages = Array.isArray(msg.chatHistory) ? msg.chatHistory.slice(-50) : [];
       this.cb.onWelcome?.(msg.room);
       this.emitUi(true);
       return;
@@ -515,6 +530,12 @@ export class MultiplayerClient {
         this.pushBufferedState(entry, s, nowPerf);
       }
       this.emitUi(false);
+      return;
+    }
+
+    if (msg.type === 'chat:msg') {
+      this.chatMessages = [...this.chatMessages.slice(-49), msg.message];
+      this.emitUi(true);
       return;
     }
 

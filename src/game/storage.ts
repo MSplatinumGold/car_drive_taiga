@@ -171,6 +171,7 @@ export function loadSaveState(
         parsed.worldMode === 'russia_corridor' || parsed.worldMode === 'polygon_taiga'
           ? parsed.worldMode
           : DEFAULT_WORLD_MODE,
+      mpShowRadarNames: parsed.mpShowRadarNames === true,
     };
   } catch {
     return fallback;

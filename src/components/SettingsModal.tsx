@@ -37,6 +37,7 @@ interface SettingsModalProps {
   onChangeDynamicTime: (v: boolean) => void;
   onChangeDynamicWeather: (v: boolean) => void;
   onChangeMobileHud: (m: MobileHudMode) => void;
+  onChangeMpShowRadarNames: (v: boolean) => void;
   onAction: (action: 'low' | 'lock' | 'chains' | 'tires' | 'heater' | 'wipers') => void;
   onTow: () => void;
   onOpenDebug: () => void;
@@ -61,6 +62,7 @@ export function SettingsModal({
   onChangeDynamicTime,
   onChangeDynamicWeather,
   onChangeMobileHud,
+  onChangeMpShowRadarNames,
   onAction,
   onTow,
   onOpenDebug,
@@ -586,7 +588,7 @@ export function SettingsModal({
                   <span>Y — прицепить / отцепить прицеп</span>
                   <span>Мышь (зажать) — свободный обзор</span>
                   <span>Колёсико / щипок — приблизить камеру</span>
-                  <span>Tab — режим HUD</span>
+                  <span>Tab — режим HUD · Enter — чат (сеть)</span>
                 </div>
               </div>
 
@@ -723,6 +725,15 @@ export function SettingsModal({
                     </button>
                   ))}
                 </div>
+                <label className="mt-2.5 flex cursor-pointer items-center justify-between rounded-xl border border-slate-400/20 bg-[#131d31] px-4 py-3 text-xs">
+                  <span className="text-slate-200">Показывать ники игроков на верхнем радаре</span>
+                  <input
+                    type="checkbox"
+                    checked={save.mpShowRadarNames}
+                    onChange={(e) => onChangeMpShowRadarNames(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                </label>
               </div>
 
               <div className="flex flex-col gap-3.5 rounded-xl border border-slate-400/15 bg-[#131d31] p-4">

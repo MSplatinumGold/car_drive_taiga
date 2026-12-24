@@ -172,6 +172,7 @@ export interface SaveState {
   dynamicWeather: boolean;
   trailerAttached: boolean;
   worldMode: WorldModeId;
+  mpShowRadarNames: boolean;
 }
 
 export interface VehicleSpec {
@@ -279,6 +280,16 @@ export interface HudSnapshot {
   worldX: number;
   worldZ: number;
   biomeLabel: string;
+  mpRadarPeers?: MpRadarPeer[];
+}
+
+export interface MpRadarPeer {
+  id: string;
+  name: string;
+  color: string;
+  distM: number;
+  /** Угол относительно носа машины в радианах: < 0 — слева на экране, > 0 — справа */
+  screenAngleRad: number;
 }
 
 export interface TouchInputState {

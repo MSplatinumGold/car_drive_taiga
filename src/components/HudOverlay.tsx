@@ -9,7 +9,9 @@ import {
   Link2,
   Map as MapIcon,
   Menu,
+  MessageSquare,
   Radio,
+  Send,
   Sun,
   Users,
   Volume2,
@@ -43,6 +45,8 @@ import {
 } from '../game/worldData';
 import { RUSSIA_CORRIDOR_MANIFEST } from '../game/worldSchema';
 
+import type { MpChatMessage } from '../shared/multiplayerProtocol';
+
 interface HudOverlayProps {
   hud: HudSnapshot;
   roads: Array<Array<{ x: number; z: number }>>;
@@ -50,6 +54,10 @@ interface HudOverlayProps {
   muted: boolean;
   mpConnected: boolean;
   mpPlayerCount: number;
+  mpShowRadarNames: boolean;
+  mpChatMessages: MpChatMessage[];
+  onSendChat: (text: string) => boolean;
+  onTypingChat: (typing: boolean) => void;
   onOpenPause: () => void;
   onOpenBase: () => void;
   onOpenMultiplayer: () => void;
@@ -308,6 +316,251 @@ function FrostOverlay({ level, inCabin }: { level: number; inCabin: boolean }) {
 }
 
 /**
+ * Верхний радар-компас мультиплеера: показывает других игроков цветными точками (и никами, если включено в настройках).
+ * Без backdrop-blur для стабильного FPS поверх WebGL.
+ */
+function MpPlayerRadar({
+  peers,
+  showNames,
+  compact = false,
+}: {
+  peers: NonNullable<HudSnapshot['mpRadarPeers']>;
+  showNames: boolean;
+  compact?: boolean;
+}) {
+  if (peers.length === 0) return null;
+  const maxHalfRad = (105 * Math.PI) / 180;
+
+  return (
+    <div
+      className={`pointer-events-none fixed left-1/2 z-10 flex -translate-x-1/2 flex-col items-center select-none ${
+        compact ? 'top-13 w-[min(280px,calc(100vw-20px))]' : 'top-14 w-[min(340px,calc(100vw-24px))] xl:top-3'
+      }`}
+    >
+      <div className="relative h-7 w-full overflow-visible rounded-lg border border-slate-400/25 bg-[#0b1220]/84">
+        {/* Центральная риска курса и боковые деления */}
+        <div className="absolute top-0 bottom-0 left-1/2 w-px -translate-x-1/2 bg-amber-400/75" />
+        <div className="absolute top-1.5 bottom-1.5 left-[28%] w-px bg-slate-500/35" />
+        <div className="absolute top-1.5 bottom-1.5 left-[72%] w-px bg-slate-500/35" />
+
+        {peers.map((peer, idx) => {
+          const clamped = Math.max(-maxHalfRad, Math.min(maxHalfRad, peer.screenAngleRad));
+          const isBehind = Math.abs(peer.screenAngleRad) > maxHalfRad;
+          const pct = 50 + (clamped / maxHalfRad) * 45;
+          const distLabel = peer.distM >= 1000 ? `${(peer.distM / 1000).toFixed(1)} км` : `${peer.distM} м`;
+          const staggerDown = showNames && idx % 2 === 1;
+
+          return (
+            <div
+              key={peer.id}
+              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
+              style={{ left: `${pct.toFixed(1)}%` }}
+            >
+              <div
+                className="flex items-center justify-center rounded-full border border-white/85 shadow"
+                style={{
+                  width: isBehind ? 9 : 11,
+                  height: isBehind ? 9 : 11,
+                  backgroundColor: peer.color,
+                  opacity: isBehind ? 0.72 : 1,
+                }}
+              />
+              {showNames && (
+                <div
+                  className={`absolute top-full left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[#0b1220]/90 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-slate-100 ${
+                    staggerDown ? 'mt-5' : 'mt-1.5'
+                  }`}
+                >
+                  {peer.name}
+                  <span className="ml-1 font-normal text-slate-400 tabular-nums">{distLabel}</span>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Компактный чат комнаты мультиплеера. Открывается по Enter или кнопке; Esc закрывает и возвращает управление машине.
+ */
+function MpChatWidget({
+  messages,
+  open,
+  unread,
+  mobile = false,
+  onToggleOpen,
+  onSend,
+}: {
+  messages: MpChatMessage[];
+  open: boolean;
+  unread: number;
+  mobile?: boolean;
+  onToggleOpen: (next: boolean) => void;
+  onSend: (text: string) => boolean;
+}) {
+  const [draft, setDraft] = useState('');
+  const [previewVisible, setPreviewVisible] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const lastMsgId = messages.length > 0 ? messages[messages.length - 1].id : null;
+
+  useEffect(() => {
+    if (open) {
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    } else {
+      inputRef.current?.blur();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (open && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [open, messages.length]);
+
+  useEffect(() => {
+    if (!lastMsgId || open) {
+      setPreviewVisible(false);
+      return;
+    }
+    setPreviewVisible(true);
+    const t = window.setTimeout(() => setPreviewVisible(false), 6000);
+    return () => window.clearTimeout(t);
+  }, [lastMsgId, open]);
+
+  const submit = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      onToggleOpen(false);
+      return;
+    }
+    if (onSend(trimmed)) {
+      setDraft('');
+    }
+    onToggleOpen(false);
+  };
+
+  const formatTime = (ts: number) => {
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+
+  const latest = messages.length > 0 ? messages[messages.length - 1] : null;
+
+  return (
+    <div
+      className={`pointer-events-auto fixed z-20 flex flex-col items-start gap-1.5 ${
+        mobile ? 'top-23 left-2.5' : 'bottom-14 left-3 sm:bottom-15 sm:left-4'
+      }`}
+    >
+      {open ? (
+        <div className="flex w-[min(320px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl border border-slate-400/25 bg-[#0b1220]/94 text-slate-100 shadow-xl">
+          <div className="flex items-center justify-between border-b border-slate-400/15 px-3 py-1.5 text-[11px] font-semibold text-slate-300">
+            <span className="flex items-center gap-1.5">
+              <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
+              Чат комнаты
+            </span>
+            <button
+              type="button"
+              onClick={() => onToggleOpen(false)}
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-400 hover:text-white"
+              title="Закрыть (Esc)"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div
+            ref={listRef}
+            className="flex max-h-40 min-h-[56px] flex-col gap-1 overflow-y-auto px-3 py-2 text-xs"
+          >
+            {messages.length === 0 ? (
+              <div className="text-[11px] text-slate-500">Сообщений пока нет</div>
+            ) : (
+              messages.map((m) => (
+                <div key={m.id} className="leading-snug break-words">
+                  <span className="mr-1 text-[10px] text-slate-500 tabular-nums">
+                    {formatTime(m.ts)}
+                  </span>
+                  <span
+                    className="mr-1 inline-block h-2 w-2 rounded-full align-middle"
+                    style={{ backgroundColor: m.color }}
+                  />
+                  <span className="mr-1 font-semibold text-slate-200">{m.name}:</span>
+                  <span className="text-slate-100">{m.text}</span>
+                </div>
+              ))
+            )}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit();
+            }}
+            className="flex items-center gap-1.5 border-t border-slate-400/15 p-2"
+          >
+            <input
+              ref={inputRef}
+              type="text"
+              maxLength={160}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  onToggleOpen(false);
+                }
+              }}
+              placeholder="Сообщение... (Enter)"
+              className="min-w-0 flex-1 rounded-md border border-slate-400/25 bg-[#131d31] px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400/70"
+            />
+            <button
+              type="submit"
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400"
+              title="Отправить"
+            >
+              <Send className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        </div>
+      ) : (
+        <div className="flex max-w-[min(300px,calc(100vw-24px))] flex-col items-start gap-1">
+          {previewVisible && latest && (
+            <div className="pointer-events-none rounded-md border border-slate-400/20 bg-[#0b1220]/86 px-2.5 py-1 text-[11px] leading-snug text-slate-100 break-words">
+              <span
+                className="mr-1 inline-block h-2 w-2 rounded-full align-middle"
+                style={{ backgroundColor: latest.color }}
+              />
+              <span className="mr-1 font-semibold text-slate-200">{latest.name}:</span>
+              <span>{latest.text}</span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => onToggleOpen(true)}
+            className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/82 px-2.5 text-[11px] font-semibold text-slate-200 hover:border-sky-400/60"
+            title="Открыть чат (Enter)"
+          >
+            <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
+            <span>Чат</span>
+            {unread > 0 && (
+              <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] leading-none font-bold text-slate-950 tabular-nums">
+                {unread > 99 ? '99+' : unread}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * Need for Speed-style peripheral radial speed streaks & subtle edge tunnel darkening (zero backdrop-blur!).
  */
 const SPEED_LINE_ANGLES = Array.from({ length: 28 }, (_, i) => (i / 28) * Math.PI * 2 + (i % 3) * 0.04);
@@ -356,6 +609,10 @@ export function HudOverlay({
   muted,
   mpConnected,
   mpPlayerCount,
+  mpShowRadarNames,
+  mpChatMessages,
+  onSendChat,
+  onTypingChat,
   onOpenPause,
   onOpenBase,
   onOpenMultiplayer,
@@ -476,11 +733,47 @@ export function HudOverlay({
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  // Toggle full-screen Taiga Map with hotkey G!
+  // Toggle full-screen Taiga Map with hotkey G & open chat with Enter!
+  const [chatOpen, setChatOpen] = useState(false);
+  const [seenChatCount, setSeenChatCount] = useState(0);
+  const onTypingChatRef = useRef(onTypingChat);
+  onTypingChatRef.current = onTypingChat;
+
+  useEffect(() => {
+    onTypingChatRef.current(chatOpen);
+    if (chatOpen) {
+      setSeenChatCount(mpChatMessages.length);
+    }
+  }, [chatOpen, mpChatMessages.length]);
+
+  useEffect(() => {
+    return () => {
+      onTypingChatRef.current(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mpConnected && chatOpen) {
+      setChatOpen(false);
+    }
+  }, [mpConnected, chatOpen]);
+
+  const unreadChat = chatOpen ? 0 : Math.max(0, mpChatMessages.length - seenChatCount);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat) return;
-      if (e.code === 'KeyG') {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.isContentEditable === true;
+      if (e.repeat || inInput) return;
+      if (e.code === 'Enter' && mpConnected && !mapOpen && !chatOpen) {
+        e.preventDefault();
+        setChatOpen(true);
+        return;
+      }
+      if (e.code === 'KeyG' && !chatOpen) {
         setMapOpen((prev) => !prev);
       } else if (e.code === 'Escape' && mapOpen) {
         setMapOpen(false);
@@ -488,7 +781,7 @@ export function HudOverlay({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mapOpen]);
+  }, [mapOpen, chatOpen, mpConnected]);
 
   const useMobileHud = hud.mobileHud === 'on' || (hud.mobileHud === 'auto' && autoIsMobile);
 
@@ -641,6 +934,19 @@ export function HudOverlay({
       <>
         <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
         {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
+        {mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0 && (
+          <MpPlayerRadar peers={hud.mpRadarPeers} showNames={mpShowRadarNames} compact />
+        )}
+        {mpConnected && (
+          <MpChatWidget
+            messages={mpChatMessages}
+            open={chatOpen}
+            unread={unreadChat}
+            mobile
+            onToggleOpen={setChatOpen}
+            onSend={onSendChat}
+          />
+        )}
 
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 select-none">
           {/* Minimal top bar */}
@@ -777,6 +1083,18 @@ export function HudOverlay({
       <>
         <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
         {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
+        {mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0 && (
+          <MpPlayerRadar peers={hud.mpRadarPeers} showNames={mpShowRadarNames} />
+        )}
+        {mpConnected && (
+          <MpChatWidget
+            messages={mpChatMessages}
+            open={chatOpen}
+            unread={unreadChat}
+            onToggleOpen={setChatOpen}
+            onSend={onSendChat}
+          />
+        )}
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3">
           <div className="flex items-start justify-between">
             <div className="pointer-events-auto flex items-center gap-1.5">
@@ -824,6 +1142,18 @@ export function HudOverlay({
     <>
       <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
       {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
+      {mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0 && (
+        <MpPlayerRadar peers={hud.mpRadarPeers} showNames={mpShowRadarNames} />
+      )}
+      {mpConnected && (
+        <MpChatWidget
+          messages={mpChatMessages}
+          open={chatOpen}
+          unread={unreadChat}
+          onToggleOpen={setChatOpen}
+          onSend={onSendChat}
+        />
+      )}
 
       <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-4">
         {/* Top Bar */}

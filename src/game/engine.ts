@@ -41,6 +41,7 @@ import type {
   LightMode,
   LocationId,
   MobileHudMode,
+  MpRadarPeer,
   PhysicsSettings,
   RadioMode,
   RoadEventData,
@@ -294,6 +295,7 @@ export class TaigaGameEngine {
 
   // Input state
   private held = new Set<string>();
+  private typingChat = false;
   private touch: TouchInputState = {
     throttle: 0,
     brake: 0,
@@ -1075,6 +1077,18 @@ export class TaigaGameEngine {
     this.persistAndNotify();
   }
 
+  public setMpShowRadarNames(show: boolean): void {
+    this.save.mpShowRadarNames = show;
+    this.persistAndNotify();
+  }
+
+  public setTypingChat(typing: boolean): void {
+    this.typingChat = typing;
+    if (typing) {
+      this.held.clear();
+    }
+  }
+
   public toggleTrailer(): void {
     const next = !this.physics.trailerAttached;
     this.physics.setTrailerAttached(next);
@@ -1475,6 +1489,10 @@ export class TaigaGameEngine {
     this.mpClient.sendRoomSettings(patch);
   }
 
+  public mpSendChat(text: string): boolean {
+    return this.mpClient.sendChat(text);
+  }
+
   public mpTeleportToPlayer(playerId: string): void {
     const remote = this.mpClient.getRemotes().get(playerId);
     if (!remote || !remote.latest) {
@@ -1578,6 +1596,15 @@ export class TaigaGameEngine {
 
   // --- Events ---
   private readonly onKeyDown = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    const isEditable =
+      this.typingChat ||
+      target?.tagName === 'INPUT' ||
+      target?.tagName === 'TEXTAREA' ||
+      target?.isContentEditable === true;
+    if (isEditable) {
+      return;
+    }
     if (e.repeat && (e.code === 'KeyQ' || e.code === 'KeyE' || e.code === 'KeyC' || e.code === 'KeyH' || e.code === 'KeyX' || e.code === 'KeyV' || e.code === 'KeyL' || e.code === 'KeyJ' || e.code === 'KeyB' || e.code === 'KeyI' || e.code === 'Tab' || e.code === 'Escape')) {
       return;
     }
@@ -2580,6 +2607,34 @@ export class TaigaGameEngine {
       nearestLabel = `${nearestLoc.shortName} · ${Math.round(nearestDist)} м`;
     }
 
+    let mpRadarPeers: MpRadarPeer[] | undefined;
+    if (this.mpClient.isConnected()) {
+      const remotes = this.mpClient.getRemotes();
+      if (remotes.size > 0) {
+        // Базис горизонтальной проекции машины: forward = (sin(h), cos(h)), right = forward × up = (-cos(h), sin(h))
+        const sinH = Math.sin(heading);
+        const cosH = Math.cos(heading);
+        mpRadarPeers = [];
+        for (const [id, remote] of remotes.entries()) {
+          const pose = this.remoteCars.getRenderPose(id) ?? remote.latest;
+          if (!pose) continue;
+          const pdx = pose.x - worldX;
+          const pdz = pose.z - worldZ;
+          const pDist = Math.hypot(pdx, pdz);
+          const dotFwd = pdx * sinH + pdz * cosH;
+          const dotRight = -pdx * cosH + pdz * sinH;
+          mpRadarPeers.push({
+            id,
+            name: remote.profile.name,
+            color: remote.profile.color,
+            distM: Math.round(pDist),
+            screenAngleRad: Math.atan2(dotRight, dotFwd),
+          });
+        }
+        mpRadarPeers.sort((a, b) => a.distM - b.distM);
+      }
+    }
+
     const snap: HudSnapshot = {
       phase: this.phase,
       fps: this.currentFps,
@@ -2647,6 +2702,7 @@ export class TaigaGameEngine {
       worldX,
       worldZ,
       biomeLabel,
+      mpRadarPeers,
     };
     this.callbacks.onHudUpdate(snap);
   }

@@ -789,5 +789,6 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
     dynamicWeather: false,
     trailerAttached: false,
     worldMode: DEFAULT_WORLD_MODE,
+    mpShowRadarNames: false,
   };
 }

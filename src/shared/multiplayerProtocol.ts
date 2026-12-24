@@ -15,6 +15,9 @@ export const MP_TICK_HZ = 15;
 export const MP_WS_PATH = '/ws';
 export const MP_MAX_MSG_BYTES = 16384;
 export const MP_COLLISION_COOLDOWN_MS = 110;
+export const MP_CHAT_MAX_LEN = 160;
+export const MP_CHAT_COOLDOWN_MS = 550;
+export const MP_CHAT_HISTORY_LIMIT = 25;
 
 export const MP_VALID_VEHICLES: readonly VehicleId[] = [
   'niva',
@@ -160,6 +163,15 @@ export interface MpTrafficStats {
   msgsOut: number;
 }
 
+export interface MpChatMessage {
+  id: string;
+  playerId: string;
+  name: string;
+  color: string;
+  text: string;
+  ts: number;
+}
+
 export interface MpServerInfoResponse {
   maxPlayers: number;
   activePlayers: number;
@@ -192,6 +204,10 @@ export type ClientToServerMsg =
   | {
       type: 'ping';
       clientTs: number;
+    }
+  | {
+      type: 'chat';
+      text: string;
     };
 
 export type ServerToClientMsg =
@@ -201,6 +217,7 @@ export type ServerToClientMsg =
       room: MpRoomInfo;
       players: MpPlayerProfile[];
       states: MpCarState[];
+      chatHistory?: MpChatMessage[];
       serverTs: number;
     }
   | {
@@ -229,6 +246,10 @@ export type ServerToClientMsg =
   | {
       type: 'collision:impulse';
       collision: MpCollisionPayload;
+    }
+  | {
+      type: 'chat:msg';
+      message: MpChatMessage;
     }
   | {
       type: 'pong';
@@ -438,6 +459,15 @@ export function sanitizeNickname(raw: unknown, fallback = 'Водитель'): s
     .trim()
     .slice(0, 20);
   return cleaned.length > 0 ? cleaned : fallback;
+}
+
+export function sanitizeChatText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MP_CHAT_MAX_LEN);
 }
 
 export function sanitizeColor(raw: unknown, fallback = '#b91c1c'): string {

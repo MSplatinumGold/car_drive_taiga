@@ -669,6 +669,7 @@ export class VehiclePhysics {
     const fwdSpeed = this.vel.dot(_fwd);
     this.speedKmh = fwdSpeed * 3.6;
     const absSpeed = Math.abs(fwdSpeed);
+    const planarSpeed = Math.hypot(this.vel.x, this.vel.z);
 
     const tuning = this.getTuning();
     const stageOpt =
@@ -727,25 +728,25 @@ export class VehiclePhysics {
           effectiveThrottle = input.brake;
           effectiveBrake = 0;
           // Released S while nearly stopped -> disengage reverse cleanly to avoid creeping!
-          if (input.brake < 0.05 && absSpeed < 0.45) {
+          if (input.brake < 0.05 && planarSpeed < 0.45) {
             this.gear = 0;
           }
         }
       } else {
-        if (input.brake > 0.1 && fwdSpeed > 0.6) {
-          // Moving forward & pressing S -> pure braking first!
+        if (input.brake > 0.1 && (fwdSpeed > 0.6 || planarSpeed > 1.6)) {
+          // Moving forward or sliding sideways & pressing S -> pure braking first!
           effectiveThrottle = 0;
           effectiveBrake = input.brake;
         } else if (this.gear === 0 && input.throttle > 0.12) {
           this.gear = 1;
           this.cb.onGearShift();
-        } else if (this.gear === 0 && input.brake > 0.12 && fwdSpeed <= 0.6 && this.autoShiftTimer <= 0) {
+        } else if (this.gear === 0 && input.brake > 0.12 && fwdSpeed <= 0.6 && planarSpeed < 1.4 && this.autoShiftTimer <= 0) {
           this.gear = -1;
           effectiveThrottle = input.brake;
           effectiveBrake = 0;
           this.autoShiftTimer = 0.22;
           this.cb.onGearShift();
-        } else if (input.brake > 0.2 && fwdSpeed <= 0.5 && this.gear > 0 && this.autoShiftTimer <= 0) {
+        } else if (input.brake > 0.2 && fwdSpeed <= 0.5 && planarSpeed < 1.4 && this.gear > 0 && this.autoShiftTimer <= 0) {
           this.gear = -1;
           effectiveThrottle = input.brake;
           effectiveBrake = 0;
@@ -1395,18 +1396,18 @@ export class VehiclePhysics {
     // 9. Integrate linear & angular velocity
     this.vel.addScaledVector(_forceSum, invMass * dt);
 
-    // Crisp low-speed settle & hill-hold when player releases BOTH gas and brake!
+    // Удержание на месте только при реально малой ПОЛНОЙ скорости (а не fwdSpeed ≈ 0 при дрифте 90°!)
     if (
       groundedCount >= 2 &&
       input.throttle < 0.04 &&
       input.brake < 0.04 &&
       !input.winchPull &&
-      absSpeed < 1.6
+      planarSpeed < 1.6
     ) {
       const stopDamp = Math.exp(-6.5 * dt);
       this.vel.x *= stopDamp;
       this.vel.z *= stopDamp;
-      if (absSpeed < 0.14) {
+      if (planarSpeed < 0.14) {
         this.vel.x = 0;
         this.vel.z = 0;
       }

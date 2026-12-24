@@ -84,6 +84,10 @@ export default function App() {
               muted={save.audio.muted}
               mpConnected={mpConnected}
               mpPlayerCount={mpPlayerCount}
+              mpShowRadarNames={save.mpShowRadarNames}
+              mpChatMessages={mpSnap?.chatMessages ?? []}
+              onSendChat={(text) => engine.mpSendChat(text)}
+              onTypingChat={(typing) => engine.setTypingChat(typing)}
               onOpenPause={() => engine.setPhase('paused')}
               onOpenBase={() => engine.setPhase('base')}
               onOpenMultiplayer={() => setMpOpen(true)}
@@ -134,6 +138,7 @@ export default function App() {
               onChangeDynamicTime={(v) => engine.setDynamicTime(v)}
               onChangeDynamicWeather={(v) => engine.setDynamicWeather(v)}
               onChangeMobileHud={(m) => engine.setMobileHud(m)}
+              onChangeMpShowRadarNames={(v) => engine.setMpShowRadarNames(v)}
               onAction={(a) => engine.triggerAction(a)}
               onTow={() => engine.towToSawmill()}
               onOpenDebug={() => setDebugOpen(true)}

@@ -279,10 +279,10 @@ export function buildCarRig(
   const paintMat = track(
     makeMat(tier, {
       color: owned.color,
-      roughness: 0.34,
-      metalness: 0.32,
-      clearcoat: 0.88,
-      envMapIntensity: 0.62,
+      roughness: 0.42,
+      metalness: 0.28,
+      clearcoat: 0.44,
+      envMapIntensity: 0.48,
     })
   ) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
 
@@ -770,19 +770,37 @@ export function buildCarRig(
   rwGlass.rotation.x = Math.atan2(roofRearZ - rearGlassBottomZ, roofY - beltY);
   bodyGroup.add(rwGlass);
 
-  // Side windows (thin glass planes tucked right inside pillars)
+  // Боковые стёкла трапецией по осям стоек A и C (не выступают за наклонённые стойки и повторяют завал крыши)
+  const _swBotF = new THREE.Vector3();
+  const _swTopF = new THREE.Vector3();
+  const _swBotR = new THREE.Vector3();
+  const _swTopR = new THREE.Vector3();
+  const _swP0 = new THREE.Vector3();
+  const _swP1 = new THREE.Vector3();
+  const _swP2 = new THREE.Vector3();
+  const _swP3 = new THREE.Vector3();
   for (const sx of [-1, 1]) {
-    const swLen = cowlZ - rearGlassBottomZ - 0.25;
-    const sw = new THREE.Mesh(
-      track(new THREE.PlaneGeometry(swLen, roofY - beltY - 0.06)),
-      glassMat
-    );
-    sw.position.set(
-      sx * (halfW - 0.065),
-      (roofY + beltY) * 0.5,
-      (cowlZ + rearGlassBottomZ) * 0.5 - 0.06
-    );
-    sw.rotation.y = sx * (Math.PI / 2);
+    _swBotF.set(sx * (halfW - 0.05), beltY, cowlZ - 0.02);
+    _swTopF.set(sx * (roofW * 0.5 - 0.03), roofY - 0.01, roofFrontZ + 0.02);
+    _swBotR.set(sx * (halfW - 0.05), beltY, rearGlassBottomZ);
+    _swTopR.set(sx * (roofW * 0.5 - 0.03), roofY - 0.01, roofRearZ + 0.03);
+    // Отступ по высоте вдоль наклонных стоек, чтобы стекло заканчивалось строго внутри стоек и рамки крыши
+    _swP0.lerpVectors(_swBotF, _swTopF, 0.03);
+    _swP1.lerpVectors(_swBotR, _swTopR, 0.03);
+    _swP2.lerpVectors(_swBotR, _swTopR, 0.96);
+    _swP3.lerpVectors(_swBotF, _swTopF, 0.96);
+    const swGeo = track(new THREE.BufferGeometry());
+    const swPos = new Float32Array([
+      _swP0.x, _swP0.y, _swP0.z,
+      _swP1.x, _swP1.y, _swP1.z,
+      _swP2.x, _swP2.y, _swP2.z,
+      _swP3.x, _swP3.y, _swP3.z,
+    ]);
+    swGeo.setAttribute('position', new THREE.BufferAttribute(swPos, 3));
+    swGeo.setIndex(sx > 0 ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2]);
+    swGeo.computeVertexNormals();
+    const sw = new THREE.Mesh(swGeo, glassMat);
+    sw.renderOrder = 2;
     bodyGroup.add(sw);
   }
 

@@ -25,6 +25,7 @@ import {
   type MpPlayerProfile,
   type MpRoomInfo,
   type MpServerInfoResponse,
+  type MpTrafficStats,
   type ServerToClientMsg,
 } from './src/shared/multiplayerProtocol';
 import type { WorldModeId } from './src/game/worldSchema';
@@ -60,6 +61,23 @@ interface RoomState {
 const playersById = new Map<string, ConnectedPlayer>();
 const rooms = new Map<string, RoomState>();
 let nextPlayerSeq = 1;
+
+const serverStartedAt = Date.now();
+let serverWsBytesIn = 0;
+let serverWsBytesOut = 0;
+let serverWsMsgsIn = 0;
+let serverWsMsgsOut = 0;
+
+function getServerTraffic(): MpTrafficStats {
+  return {
+    uptimeSec: Math.max(0, Math.floor((Date.now() - serverStartedAt) / 1000)),
+    bytesIn: serverWsBytesIn,
+    bytesOut: serverWsBytesOut,
+    totalBytes: serverWsBytesIn + serverWsBytesOut,
+    msgsIn: serverWsMsgsIn,
+    msgsOut: serverWsMsgsOut,
+  };
+}
 
 function getOrCreateRoom(code: string, worldMode: WorldModeId): RoomState {
   let room = rooms.get(code);
@@ -109,15 +127,21 @@ function getLanUrls(port: number): string[] {
 
 function sendJson(ws: WebSocket, msg: ServerToClientMsg): void {
   if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
+    const payload = JSON.stringify(msg);
+    serverWsBytesOut += Buffer.byteLength(payload, 'utf8');
+    serverWsMsgsOut++;
+    ws.send(payload);
   }
 }
 
 function broadcastRoom(room: RoomState, msg: ServerToClientMsg, excludeId?: string): void {
   const payload = JSON.stringify(msg);
+  const byteLen = Buffer.byteLength(payload, 'utf8');
   for (const p of room.players.values()) {
     if (excludeId && p.id === excludeId) continue;
     if (p.ws.readyState === WebSocket.OPEN) {
+      serverWsBytesOut += byteLen;
+      serverWsMsgsOut++;
       p.ws.send(payload);
     }
   }
@@ -154,6 +178,16 @@ function sanitizeIncomingState(id: string, raw: Record<string, unknown>, prev: M
   const lm = clampNum(raw.lightMode, 0, 2, 0);
   const lightMode = (lm >= 2 ? 2 : lm >= 1 ? 1 : 0) as 0 | 1 | 2;
 
+  let wheelSprings: [number, number, number, number] | undefined;
+  if (Array.isArray(raw.wheelSprings) && raw.wheelSprings.length === 4) {
+    wheelSprings = [
+      clampNum(raw.wheelSprings[0], 0, 1.5, 0.35),
+      clampNum(raw.wheelSprings[1], 0, 1.5, 0.35),
+      clampNum(raw.wheelSprings[2], 0, 1.5, 0.35),
+      clampNum(raw.wheelSprings[3], 0, 1.5, 0.35),
+    ];
+  }
+
   return {
     id,
     x,
@@ -183,6 +217,7 @@ function sanitizeIncomingState(id: string, raw: Record<string, unknown>, prev: M
     trailerQy: tqy,
     trailerQz: tqz,
     trailerQw: tqw,
+    ...(wheelSprings ? { wheelSprings } : {}),
     t: Date.now(),
   };
 }
@@ -249,7 +284,12 @@ function handleMessage(player: ConnectedPlayer, rawText: string): void {
 
   if (parsed.type === 'ping') {
     const clientTs = clampNum(parsed.clientTs, 0, Number.MAX_SAFE_INTEGER, now);
-    sendJson(player.ws, { type: 'pong', clientTs, serverTs: now });
+    sendJson(player.ws, {
+      type: 'pong',
+      clientTs,
+      serverTs: now,
+      serverTraffic: getServerTraffic(),
+    });
     return;
   }
 
@@ -374,6 +414,7 @@ async function startServer(): Promise<void> {
       players: playersById.size,
       maxPlayers: MP_MAX_PLAYERS,
       rooms: rooms.size,
+      traffic: getServerTraffic(),
     });
   });
 
@@ -391,6 +432,7 @@ async function startServer(): Promise<void> {
       rooms: roomList,
       lanUrls: getLanUrls(PORT),
       port: PORT,
+      traffic: getServerTraffic(),
     };
     res.json(payload);
   });
@@ -440,7 +482,10 @@ async function startServer(): Promise<void> {
     playersById.set(id, player);
 
     ws.on('message', (data) => {
-      handleMessage(player, data.toString());
+      const rawText = data.toString();
+      serverWsBytesIn += Buffer.byteLength(rawText, 'utf8');
+      serverWsMsgsIn++;
+      handleMessage(player, rawText);
     });
 
     ws.on('close', () => {

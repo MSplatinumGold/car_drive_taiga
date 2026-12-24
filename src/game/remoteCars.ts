@@ -18,12 +18,17 @@ interface RemoteCarEntry {
   labelMat: THREE.SpriteMaterial;
   wheelSpin: number;
   lastRenderPos: THREE.Vector3;
+  smoothOffset: THREE.Vector3;
   initialized: boolean;
 }
 
 const _qA = new THREE.Quaternion();
 const _qB = new THREE.Quaternion();
 const _qOut = new THREE.Quaternion();
+const _strutA = new THREE.Vector3();
+const _strutB = new THREE.Vector3();
+const _strutDir = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
 
 function makeProfileKey(p: MpPlayerProfile): string {
   const up = Object.entries(p.upgrades)
@@ -115,13 +120,48 @@ export class RemoteCarsSystem {
     }
   }
 
+  public getRenderPose(playerId: string): {
+    x: number;
+    y: number;
+    z: number;
+    qx: number;
+    qy: number;
+    qz: number;
+    qw: number;
+  } | null {
+    const entry = this.entries.get(playerId);
+    if (!entry || !entry.initialized) return null;
+    return {
+      x: entry.lastRenderPos.x,
+      y: entry.lastRenderPos.y,
+      z: entry.lastRenderPos.z,
+      qx: entry.rig.root.quaternion.x,
+      qy: entry.rig.root.quaternion.y,
+      qz: entry.rig.root.quaternion.z,
+      qw: entry.rig.root.quaternion.w,
+    };
+  }
+
+  public shiftOrigin(shiftX: number, shiftZ: number): void {
+    for (const entry of this.entries.values()) {
+      if (!entry.initialized) continue;
+      entry.rig.root.position.x -= shiftX;
+      entry.rig.root.position.z -= shiftZ;
+      if (entry.trailerRig && entry.trailerRig.root.visible) {
+        entry.trailerRig.root.position.x -= shiftX;
+        entry.trailerRig.root.position.z -= shiftZ;
+      }
+    }
+  }
+
   public update(
     remotes: Map<string, RemoteBufferedCar>,
     originX: number,
     originZ: number,
     dt: number,
     timeSec: number,
-    weatherFogFactor: number
+    weatherFogFactor: number,
+    sampleHeight?: (wx: number, wz: number) => number
   ): void {
     // Удаляем вышедших игроков
     for (const id of Array.from(this.entries.keys())) {
@@ -131,8 +171,8 @@ export class RemoteCarsSystem {
     }
 
     const nowPerf = performance.now();
-    // Задержка рендера 95 мс даёт плавную интерполяцию при 20 Гц рассылке с сервера
-    const renderTs = nowPerf - 95;
+    // Буфер 115 мс (~3.5 кадра при 30 Гц) гасит джиттер сети без заметного запаздывания
+    const renderTs = nowPerf - 115;
 
     for (const [id, remote] of remotes.entries()) {
       if (!remote.latest) {
@@ -170,6 +210,7 @@ export class RemoteCarsSystem {
         entry.rig.root.position.set(lx, ly, lz);
         entry.rig.root.quaternion.set(interp.qx, interp.qy, interp.qz, interp.qw);
         entry.lastRenderPos.set(interp.x, interp.y, interp.z);
+        entry.smoothOffset.set(0, 0, 0);
         entry.initialized = true;
       } else {
         const dx = interp.x - entry.lastRenderPos.x;
@@ -179,43 +220,78 @@ export class RemoteCarsSystem {
           // Телепорт другого игрока — ставим мгновенно без растягивания
           entry.rig.root.position.set(lx, ly, lz);
           entry.rig.root.quaternion.set(interp.qx, interp.qy, interp.qz, interp.qw);
+          entry.smoothOffset.set(0, 0, 0);
+          entry.lastRenderPos.set(interp.x, interp.y, interp.z);
         } else {
-          const posAlpha = 1 - Math.exp(-16 * dt);
-          entry.rig.root.position.x = THREE.MathUtils.lerp(entry.rig.root.position.x, lx, posAlpha);
-          entry.rig.root.position.y = THREE.MathUtils.lerp(entry.rig.root.position.y, ly, posAlpha);
-          entry.rig.root.position.z = THREE.MathUtils.lerp(entry.rig.root.position.z, lz, posAlpha);
+          // Если был небольшой скачок (например, после экстраполяции), гасим его экспоненциально без «резинки» на ровном ходу
+          const speedExpected = Math.max(0.5, Math.hypot(interp.vx, interp.vz) * dt * 2.2);
+          if (jump > speedExpected + 0.12) {
+            entry.smoothOffset.x += entry.lastRenderPos.x - interp.x;
+            entry.smoothOffset.y += entry.lastRenderPos.y - interp.y;
+            entry.smoothOffset.z += entry.lastRenderPos.z - interp.z;
+          }
+          const decay = Math.exp(-12 * dt);
+          entry.smoothOffset.multiplyScalar(decay);
+          if (entry.smoothOffset.lengthSq() < 0.0001) {
+            entry.smoothOffset.set(0, 0, 0);
+          }
+
+          const outX = interp.x + entry.smoothOffset.x;
+          const outY = interp.y + entry.smoothOffset.y;
+          const outZ = interp.z + entry.smoothOffset.z;
+          entry.rig.root.position.set(outX - originX, outY, outZ - originZ);
           _qOut.set(interp.qx, interp.qy, interp.qz, interp.qw);
-          entry.rig.root.quaternion.slerp(_qOut, posAlpha);
+          const rotAlpha = 1 - Math.exp(-22 * dt);
+          entry.rig.root.quaternion.slerp(_qOut, rotAlpha);
+          entry.lastRenderPos.set(outX, outY, outZ);
         }
-        entry.lastRenderPos.set(interp.x, interp.y, interp.z);
       }
 
       const spec = VEHICLE_SPECS[entry.vehicleId];
       const tuning = remote.profile.tuning;
-      const rideOffM = tuning.rideHeightCm * 0.01;
+      const liftBonus = (remote.profile.upgrades.lift ? 0.06 : 0) + tuning.rideHeightCm * 0.01;
+      // Совпадает с CarPhysics.getAttachLocalY() в src/game/physics.ts
+      const attachLocalY = spec.suspensionRest + liftBonus - 0.14;
+      const fallbackSpring = Math.max(0.2, spec.suspensionRest + liftBonus - 0.08);
       const speedMs = interp.speedKmh / 3.6;
       entry.wheelSpin += (speedMs / Math.max(0.25, spec.wheelRadius)) * dt;
 
-      // Положение колёс + визуальный развал и поворот руля
+      // Положение колёс, развал, поворот руля и ориентация стоек подвески — как у игрока
       for (let i = 0; i < 4; i++) {
         const piv = entry.rig.wheelPivots[i];
         const wm = entry.rig.wheelMeshes[i];
         if (!piv || !wm) continue;
         const isFront = i < 2;
         const isLeft = i % 2 === 0;
-        const sideSign = isLeft ? 1 : -1;
-        piv.position.set(
-          sideSign * spec.trackWidth * 0.5,
-          -spec.suspensionRest * 0.55 - rideOffM * 0.45,
-          isFront ? spec.wheelBase * 0.5 : -spec.wheelBase * 0.5
-        );
+        // В системе машины +Z — вперёд, поэтому левые колёса (FL/RL) имеют отрицательный X
+        const localX = (isLeft ? -1 : 1) * spec.trackWidth * 0.5;
+        const localZ = isFront ? spec.wheelBase * 0.5 : -spec.wheelBase * 0.5;
+        const springLen = interp.wheelSprings ? interp.wheelSprings[i] : fallbackSpring;
+        const hubY = attachLocalY - springLen;
+        piv.position.set(localX, hubY, localZ);
         const camberDeg = isFront ? tuning.frontCamberDeg : tuning.rearCamberDeg;
-        const camberRad = (camberDeg * Math.PI) / 180;
         piv.rotation.order = 'YXZ';
         piv.rotation.y = isFront ? interp.steerAngle : 0;
-        piv.rotation.z = sideSign * -camberRad;
+        piv.rotation.z = THREE.MathUtils.degToRad(isLeft ? camberDeg : -camberDeg);
         wm.rotation.x = entry.wheelSpin;
+
+        const strut = entry.rig.strutMeshes[i];
+        if (strut) {
+          _strutA.set(localX * 0.84, 0.34, localZ);
+          _strutB.set(localX * 0.94, hubY, localZ);
+          _strutDir.subVectors(_strutB, _strutA);
+          const sLen = Math.max(0.05, _strutDir.length());
+          strut.position.addVectors(_strutA, _strutB).multiplyScalar(0.5);
+          strut.scale.set(1, sLen, 1);
+          strut.quaternion.setFromUnitVectors(_up, _strutDir.divideScalar(sLen));
+        }
       }
+
+      // Тень под кузовом чужой машины привязана к реальной высоте поверхности под ней
+      const groundY = sampleHeight
+        ? sampleHeight(interp.x, interp.z)
+        : entry.rig.root.position.y - spec.wheelRadius - 0.18;
+      entry.rig.contactShadow.position.set(0, groundY - entry.rig.root.position.y + 0.04, 0);
 
       entry.rig.updateVisuals({
         snowCoat: 0.08,
@@ -280,42 +356,108 @@ export class RemoteCarsSystem {
     if (buf.length === 0) return remote.latest!;
     if (buf.length === 1) return buf[0].state;
 
-    // Если рендер чуть впереди последнего пакета — мягкая экстраполяция до 160 мс
+    // Если рендер чуть впереди последнего пакета — мягкая экстраполяция по скорости до 180 мс
     const last = buf[buf.length - 1];
-    if (renderTs >= last.recvTs) {
-      const extrapSec = Math.min(0.16, (renderTs - last.recvTs) * 0.001);
+    if (renderTs >= last.sampleTs) {
+      const extrapSec = Math.min(0.18, (renderTs - last.sampleTs) * 0.001);
       const s = last.state;
+      // Доворачиваем yaw на экстраполируемом отрезке при поворотах
+      let qx = s.qx;
+      let qy = s.qy;
+      let qz = s.qz;
+      let qw = s.qw;
+      if (Math.abs(s.angVelY) > 0.02 && extrapSec > 0) {
+        _qA.set(qx, qy, qz, qw);
+        _qB.setFromAxisAngle(_up, s.angVelY * extrapSec * 0.7);
+        _qOut.multiplyQuaternions(_qB, _qA).normalize();
+        qx = _qOut.x;
+        qy = _qOut.y;
+        qz = _qOut.z;
+        qw = _qOut.w;
+      }
       return {
         ...s,
         x: s.x + s.vx * extrapSec,
         y: s.y + s.vy * extrapSec,
         z: s.z + s.vz * extrapSec,
+        qx,
+        qy,
+        qz,
+        qw,
       };
     }
 
     for (let i = buf.length - 2; i >= 0; i--) {
       const a = buf[i];
       const b = buf[i + 1];
-      if (renderTs >= a.recvTs && renderTs <= b.recvTs) {
-        const span = Math.max(1, b.recvTs - a.recvTs);
-        const t = Math.max(0, Math.min(1, (renderTs - a.recvTs) / span));
+      if (renderTs >= a.sampleTs && renderTs <= b.sampleTs) {
+        const spanMs = Math.max(1, b.sampleTs - a.sampleTs);
+        const dtSec = Math.min(0.25, spanMs * 0.001);
+        const t = Math.max(0, Math.min(1, (renderTs - a.sampleTs) / spanMs));
+
+        // Кубическая интерполяция Эрмита с реальными векторами скорости — плавные траектории без углов
+        const t2 = t * t;
+        const t3 = t2 * t;
+        const h00 = 2 * t3 - 3 * t2 + 1;
+        const h10 = t3 - 2 * t2 + t;
+        const h01 = -2 * t3 + 3 * t2;
+        const h11 = t3 - t2;
+
+        const distAB = Math.hypot(b.state.x - a.state.x, b.state.z - a.state.z);
+        const useHermite = distAB < 12;
+        const ix = useHermite
+          ? h00 * a.state.x + h10 * (a.state.vx * dtSec) + h01 * b.state.x + h11 * (b.state.vx * dtSec)
+          : THREE.MathUtils.lerp(a.state.x, b.state.x, t);
+        const iy = useHermite
+          ? h00 * a.state.y + h10 * (a.state.vy * dtSec) + h01 * b.state.y + h11 * (b.state.vy * dtSec)
+          : THREE.MathUtils.lerp(a.state.y, b.state.y, t);
+        const iz = useHermite
+          ? h00 * a.state.z + h10 * (a.state.vz * dtSec) + h01 * b.state.z + h11 * (b.state.vz * dtSec)
+          : THREE.MathUtils.lerp(a.state.z, b.state.z, t);
+
         _qA.set(a.state.qx, a.state.qy, a.state.qz, a.state.qw);
         _qB.set(b.state.qx, b.state.qy, b.state.qz, b.state.qw);
         _qOut.slerpQuaternions(_qA, _qB, t);
+        const qx = _qOut.x;
+        const qy = _qOut.y;
+        const qz = _qOut.z;
+        const qw = _qOut.w;
+
+        _qA.set(a.state.trailerQx, a.state.trailerQy, a.state.trailerQz, a.state.trailerQw);
+        _qB.set(b.state.trailerQx, b.state.trailerQy, b.state.trailerQz, b.state.trailerQw);
+        _qOut.slerpQuaternions(_qA, _qB, t);
+
         return {
           ...b.state,
-          x: THREE.MathUtils.lerp(a.state.x, b.state.x, t),
-          y: THREE.MathUtils.lerp(a.state.y, b.state.y, t),
-          z: THREE.MathUtils.lerp(a.state.z, b.state.z, t),
-          qx: _qOut.x,
-          qy: _qOut.y,
-          qz: _qOut.z,
-          qw: _qOut.w,
+          x: ix,
+          y: iy,
+          z: iz,
+          vx: THREE.MathUtils.lerp(a.state.vx, b.state.vx, t),
+          vy: THREE.MathUtils.lerp(a.state.vy, b.state.vy, t),
+          vz: THREE.MathUtils.lerp(a.state.vz, b.state.vz, t),
+          qx,
+          qy,
+          qz,
+          qw,
           speedKmh: THREE.MathUtils.lerp(a.state.speedKmh, b.state.speedKmh, t),
           steerAngle: THREE.MathUtils.lerp(a.state.steerAngle, b.state.steerAngle, t),
           trailerX: THREE.MathUtils.lerp(a.state.trailerX, b.state.trailerX, t),
           trailerY: THREE.MathUtils.lerp(a.state.trailerY, b.state.trailerY, t),
           trailerZ: THREE.MathUtils.lerp(a.state.trailerZ, b.state.trailerZ, t),
+          trailerQx: _qOut.x,
+          trailerQy: _qOut.y,
+          trailerQz: _qOut.z,
+          trailerQw: _qOut.w,
+          ...(a.state.wheelSprings && b.state.wheelSprings
+            ? {
+                wheelSprings: [
+                  THREE.MathUtils.lerp(a.state.wheelSprings[0], b.state.wheelSprings[0], t),
+                  THREE.MathUtils.lerp(a.state.wheelSprings[1], b.state.wheelSprings[1], t),
+                  THREE.MathUtils.lerp(a.state.wheelSprings[2], b.state.wheelSprings[2], t),
+                  THREE.MathUtils.lerp(a.state.wheelSprings[3], b.state.wheelSprings[3], t),
+                ] as [number, number, number, number],
+              }
+            : {}),
         };
       }
     }
@@ -351,6 +493,7 @@ export class RemoteCarsSystem {
       labelMat: lbl.mat,
       wheelSpin: 0,
       lastRenderPos: new THREE.Vector3(),
+      smoothOffset: new THREE.Vector3(),
       initialized: false,
     };
   }

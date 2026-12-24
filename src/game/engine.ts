@@ -1386,6 +1386,9 @@ export class TaigaGameEngine {
           collisionsLocal: m.collisionsLocal,
           collisionsEnabled: m.collisionsEnabled,
           lastError: m.lastError,
+          clientBytesTx: m.clientBytesTx,
+          clientBytesRx: m.clientBytesRx,
+          serverTraffic: m.serverTraffic,
         };
       })(),
     };
@@ -1919,8 +1922,8 @@ export class TaigaGameEngine {
             for (const [otherId, remote] of this.mpClient.getRemotes().entries()) {
               const rs = remote.latest;
               if (!rs) continue;
-              const lastCol = this.localPairCooldowns.get(otherId) ?? 0;
-              if (nowPerf - lastCol < MP_COLLISION_COOLDOWN_MS) continue;
+              // Сверяем коллизию с видимой интерполированной позой чужой машины, чтобы бампер упирался ровно в дверь
+              const rp = this.remoteCars.getRenderPose(otherId) ?? rs;
               const col = resolveCarPairCollision(
                 {
                   id: 'me',
@@ -1937,28 +1940,49 @@ export class TaigaGameEngine {
                 },
                 {
                   id: otherId,
-                  x: rs.x,
-                  y: rs.y,
-                  z: rs.z,
-                  qx: rs.qx,
-                  qy: rs.qy,
-                  qz: rs.qz,
-                  qw: rs.qw,
+                  x: rp.x,
+                  y: rp.y,
+                  z: rp.z,
+                  qx: rp.qx,
+                  qy: rp.qy,
+                  qz: rp.qz,
+                  qw: rp.qw,
                   vx: rs.vx,
                   vz: rs.vz,
                   vehicleId: remote.profile.vehicleId,
                 }
               );
-              if (col) {
+              if (!col) continue;
+
+              // Позиционное выталкивание и гашение встречной скорости работают КАЖДЫЙ шаг 120 Гц без кулдауна,
+              // чтобы на 60+ км/ч машина гарантированно не проезжала сквозь другую.
+              const solidPush = Math.min(1.8, Math.max(col.pushA, col.penetration * 0.98));
+              const lastCol = this.localPairCooldowns.get(otherId) ?? 0;
+              if (nowPerf - lastCol >= MP_COLLISION_COOLDOWN_MS) {
                 this.localPairCooldowns.set(otherId, nowPerf);
                 this.mpClient.recordLocalCollision();
                 this.physics.applyExternalImpulse(
                   col.dvAx,
                   col.dvAz,
                   col.dYawA,
-                  col.nx * col.pushA,
-                  col.nz * col.pushA,
+                  col.nx * solidPush,
+                  col.nz * solidPush,
                   col.impactSpeed,
+                  col.nx,
+                  col.nz
+                );
+              } else {
+                const rvx = this.physics.vel.x - rs.vx;
+                const rvz = this.physics.vel.z - rs.vz;
+                const vn = rvx * col.nx + rvz * col.nz;
+                const stopDv = vn < 0 ? -vn * 1.02 : 0;
+                this.physics.applyExternalImpulse(
+                  col.nx * stopDv,
+                  col.nz * stopDv,
+                  0,
+                  col.nx * solidPush,
+                  col.nz * solidPush,
+                  0,
                   col.nx,
                   col.nz
                 );
@@ -1993,6 +2017,7 @@ export class TaigaGameEngine {
         this.chunkStreamer?.syncPositions(this.corridorWorld.origin);
         this.corridorProps?.syncPositions(this.corridorWorld.origin);
         this.corridorCities?.syncPositions(this.corridorWorld.origin);
+        this.remoteCars.shiftOrigin(shift.shiftX, shift.shiftZ);
       }
       this.chunkStreamer?.update(this.physics.pos.x, this.physics.pos.z, 2);
       this.corridorProps?.update(this.physics.pos.x, this.physics.pos.z);
@@ -2118,6 +2143,12 @@ export class TaigaGameEngine {
           trailerQy: this.physics.trailerQuat.y,
           trailerQz: this.physics.trailerQuat.z,
           trailerQw: this.physics.trailerQuat.w,
+          wheelSprings: [
+            this.physics.wheels[0].springLength,
+            this.physics.wheels[1].springLength,
+            this.physics.wheels[2].springLength,
+            this.physics.wheels[3].springLength,
+          ],
           t: Date.now(),
         },
         isMoving
@@ -2128,7 +2159,8 @@ export class TaigaGameEngine {
         mpOz,
         dt,
         this.totalTimeSec,
-        fogFac
+        fogFac,
+        (wx, wz) => this.world.sampleHeight(wx - mpOx, wz - mpOz)
       );
     }
 

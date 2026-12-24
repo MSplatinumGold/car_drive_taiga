@@ -365,6 +365,16 @@ export interface DebugSnapshot {
     collisionsLocal: number;
     collisionsEnabled: boolean;
     lastError: string | null;
+    clientBytesTx: number;
+    clientBytesRx: number;
+    serverTraffic: {
+      uptimeSec: number;
+      bytesIn: number;
+      bytesOut: number;
+      totalBytes: number;
+      msgsIn: number;
+      msgsOut: number;
+    } | null;
   };
 }
 

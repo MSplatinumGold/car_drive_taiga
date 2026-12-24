@@ -10,6 +10,7 @@ import {
   type MpPlayerProfile,
   type MpRoomInfo,
   type MpServerInfoResponse,
+  type MpTrafficStats,
   type ServerToClientMsg,
 } from '../shared/multiplayerProtocol';
 import type { WorldModeId } from './worldSchema';
@@ -31,6 +32,9 @@ export interface MpNetworkMetrics {
   lastError: string | null;
   collisionsEnabled: boolean;
   roomWorldMode: WorldModeId | null;
+  clientBytesTx: number;
+  clientBytesRx: number;
+  serverTraffic: MpTrafficStats | null;
 }
 
 export interface MpUiSnapshot extends MpNetworkMetrics {
@@ -45,8 +49,10 @@ export interface RemoteBufferedCar {
   profile: MpPlayerProfile;
   /** Последний снимок состояния (используется для коллизий и мёртвого счисления) */
   latest: MpCarState | null;
-  /** Интерполированный буфер для плавного 60/120/180 FPS рендера */
-  buffer: Array<{ state: MpCarState; recvTs: number }>;
+  /** Интерполированный буфер в единой монотонной шкале времени для плавного 60/120/180 FPS рендера */
+  buffer: Array<{ state: MpCarState; recvTs: number; sampleTs: number }>;
+  /** Сглаженное смещение часов сервера относительно local performance.now() */
+  clockOffsetMs: number | null;
 }
 
 export interface MultiplayerCallbacks {
@@ -129,6 +135,9 @@ export class MultiplayerClient {
   private rateWindowStart = performance.now();
   private txRateHz = 0;
   private rxRateHz = 0;
+  private clientBytesTx = 0;
+  private clientBytesRx = 0;
+  private serverTraffic: MpTrafficStats | null = null;
   private lastSendAt = 0;
   private lastUiEmitAt = 0;
 
@@ -173,6 +182,9 @@ export class MultiplayerClient {
       this.lanUrls = Array.isArray(data.lanUrls) ? data.lanUrls : [];
       this.serverActivePlayers = typeof data.activePlayers === 'number' ? data.activePlayers : 0;
       this.serverRooms = Array.isArray(data.rooms) ? data.rooms : [];
+      if (data.traffic) {
+        this.serverTraffic = data.traffic;
+      }
       this.emitUi(true);
       return data;
     } catch {
@@ -237,8 +249,8 @@ export class MultiplayerClient {
   public maybeSendState(state: Omit<MpCarState, 'id'>, isMoving: boolean): void {
     if (!this.isConnected()) return;
     const now = performance.now();
-    // В движении 20 Гц, на стоянке 4 Гц (экономит трафик и батарею на телефоне)
-    const minInterval = isMoving ? 48 : 240;
+    // В движении ~30 Гц, на стоянке ~8 Гц — убирает рывки при медленном качении и парковке
+    const minInterval = isMoving ? 32 : 120;
     if (now - this.lastSendAt < minInterval) return;
     this.lastSendAt = now;
     this.send({ type: 'state', state });
@@ -261,6 +273,9 @@ export class MultiplayerClient {
       lastError: this.lastError,
       collisionsEnabled: this.room ? this.room.collisionsEnabled : true,
       roomWorldMode: this.room ? this.room.worldMode : null,
+      clientBytesTx: this.clientBytesTx,
+      clientBytesRx: this.clientBytesRx,
+      serverTraffic: this.serverTraffic,
     };
   }
 
@@ -324,10 +339,12 @@ export class MultiplayerClient {
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
+      const raw = String(ev.data);
+      this.clientBytesRx += raw.length;
       this.tickRateCounters(false);
       let msg: ServerToClientMsg;
       try {
-        msg = JSON.parse(String(ev.data)) as ServerToClientMsg;
+        msg = JSON.parse(raw) as ServerToClientMsg;
       } catch {
         return;
       }
@@ -366,6 +383,9 @@ export class MultiplayerClient {
     if (msg.type === 'pong') {
       const rtt = Math.max(0, Date.now() - msg.clientTs);
       this.pingMs = this.pingMs === 0 ? rtt : Math.round(this.pingMs * 0.65 + rtt * 0.35);
+      if (msg.serverTraffic) {
+        this.serverTraffic = msg.serverTraffic;
+      }
       return;
     }
 
@@ -389,15 +409,14 @@ export class MultiplayerClient {
       for (const p of msg.players) {
         this.players.set(p.id, p);
         if (p.id !== this.playerId) {
-          this.remotes.set(p.id, { profile: p, latest: null, buffer: [] });
+          this.remotes.set(p.id, { profile: p, latest: null, buffer: [], clockOffsetMs: null });
         }
       }
       for (const s of msg.states) {
         if (s.id === this.playerId) continue;
         const entry = this.remotes.get(s.id);
         if (entry) {
-          entry.latest = s;
-          entry.buffer.push({ state: s, recvTs: nowPerf });
+          this.pushBufferedState(entry, s, nowPerf);
         }
       }
       this.cb.onWelcome?.(msg.room);
@@ -417,7 +436,7 @@ export class MultiplayerClient {
           if (ex) {
             ex.profile = p;
           } else {
-            this.remotes.set(p.id, { profile: p, latest: null, buffer: [] });
+            this.remotes.set(p.id, { profile: p, latest: null, buffer: [], clockOffsetMs: null });
           }
         }
       }
@@ -436,7 +455,7 @@ export class MultiplayerClient {
     if (msg.type === 'player:joined') {
       this.players.set(msg.player.id, msg.player);
       if (msg.player.id !== this.playerId && !this.remotes.has(msg.player.id)) {
-        this.remotes.set(msg.player.id, { profile: msg.player, latest: null, buffer: [] });
+        this.remotes.set(msg.player.id, { profile: msg.player, latest: null, buffer: [], clockOffsetMs: null });
       }
       this.cb.onPlayerJoined?.(msg.player);
       this.emitUi(true);
@@ -467,11 +486,7 @@ export class MultiplayerClient {
         if (s.id === this.playerId) continue;
         const entry = this.remotes.get(s.id);
         if (!entry) continue;
-        entry.latest = s;
-        entry.buffer.push({ state: s, recvTs: nowPerf });
-        if (entry.buffer.length > 8) {
-          entry.buffer.shift();
-        }
+        this.pushBufferedState(entry, s, nowPerf);
       }
       this.emitUi(false);
       return;
@@ -486,9 +501,41 @@ export class MultiplayerClient {
     }
   }
 
+  private pushBufferedState(entry: RemoteBufferedCar, state: MpCarState, nowPerf: number): void {
+    const last = entry.buffer.length > 0 ? entry.buffer[entry.buffer.length - 1] : null;
+    // Пропускаем повторную рассылку одного и того же снимка (исключает паузы и рывки при биении частот)
+    if (last && last.state.t === state.t) {
+      return;
+    }
+    entry.latest = state;
+
+    const rawOffset = nowPerf - state.t;
+    if (entry.clockOffsetMs === null || Math.abs(rawOffset - entry.clockOffsetMs) > 600) {
+      entry.clockOffsetMs = rawOffset;
+    } else if (rawOffset < entry.clockOffsetMs) {
+      // Пакет пришёл быстрее среднего — подтягиваем базовое смещение, убирая лишнюю задержку
+      entry.clockOffsetMs = entry.clockOffsetMs * 0.75 + rawOffset * 0.25;
+    } else {
+      entry.clockOffsetMs = entry.clockOffsetMs * 0.96 + rawOffset * 0.04;
+    }
+
+    let sampleTs = state.t + entry.clockOffsetMs;
+    // Гарантируем строгую монотонность меток времени в буфере
+    if (last && sampleTs <= last.sampleTs) {
+      sampleTs = last.sampleTs + 4;
+    }
+
+    entry.buffer.push({ state, recvTs: nowPerf, sampleTs });
+    if (entry.buffer.length > 16) {
+      entry.buffer.shift();
+    }
+  }
+
   private send(msg: ClientToServerMsg): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify(msg));
+    const raw = JSON.stringify(msg);
+    this.clientBytesTx += raw.length;
+    this.ws.send(raw);
     this.tickRateCounters(true);
   }
 

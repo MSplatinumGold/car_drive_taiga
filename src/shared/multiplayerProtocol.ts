@@ -11,7 +11,7 @@ import type { WorldModeId } from '../game/worldSchema';
 
 export const MP_MAX_PLAYERS = 10;
 export const MP_DEFAULT_ROOM = 'taiga';
-export const MP_TICK_HZ = 20;
+export const MP_TICK_HZ = 30;
 export const MP_WS_PATH = '/ws';
 export const MP_MAX_MSG_BYTES = 16384;
 export const MP_COLLISION_COOLDOWN_MS = 110;
@@ -119,6 +119,8 @@ export interface MpCarState {
   trailerQy: number;
   trailerQz: number;
   trailerQw: number;
+  /** Длины стоек подвески [FL, FR, RL, RR], м (необязательно для совместимости со старыми клиентами) */
+  wheelSprings?: [number, number, number, number];
   /** Монотонная метка времени отправителя (мс) */
   t: number;
 }
@@ -149,12 +151,22 @@ export interface MpCollisionPayload {
   t: number;
 }
 
+export interface MpTrafficStats {
+  uptimeSec: number;
+  bytesIn: number;
+  bytesOut: number;
+  totalBytes: number;
+  msgsIn: number;
+  msgsOut: number;
+}
+
 export interface MpServerInfoResponse {
   maxPlayers: number;
   activePlayers: number;
   rooms: MpRoomInfo[];
   lanUrls: string[];
   port: number;
+  traffic?: MpTrafficStats;
 }
 
 export type ClientToServerMsg =
@@ -222,6 +234,7 @@ export type ServerToClientMsg =
       type: 'pong';
       clientTs: number;
       serverTs: number;
+      serverTraffic?: MpTrafficStats;
     }
   | {
       type: 'error';
@@ -348,12 +361,88 @@ export interface CarPairCollisionResult {
   dYawB: number;
   pushA: number;
   pushB: number;
+  /** Полная глубина перекрытия по нормали разделения (м) */
+  penetration: number;
   impactSpeed: number;
 }
 
+interface OrientedBox2D {
+  cx: number;
+  cz: number;
+  fx: number;
+  fz: number;
+  rx: number;
+  rz: number;
+  hx: number;
+  hz: number;
+}
+
+function makeObb2D(car: CarPairInput, dim: MpVehicleDims): OrientedBox2D {
+  const { fx, fz } = quatForwardXZ(car.qx, car.qy, car.qz, car.qw);
+  // Ортогональный вектор в плоскости XZ (для симметричного прямоугольника знак не критичен)
+  const rx = fz;
+  const rz = -fx;
+  return {
+    cx: car.x,
+    cz: car.z,
+    fx,
+    fz,
+    rx,
+    rz,
+    hx: dim.width * 0.5,
+    hz: dim.length * 0.5,
+  };
+}
+
+function supportTangentRange(
+  box: OrientedBox2D,
+  dirX: number,
+  dirZ: number,
+  tanX: number,
+  tanZ: number
+): { avgN: number; minT: number; maxT: number; avgT: number } {
+  let maxN = -Infinity;
+  const cornersN: number[] = [];
+  const cornersT: number[] = [];
+
+  for (const sz of [-1, 1]) {
+    for (const sx of [-1, 1]) {
+      const px = box.cx + box.fx * sz * box.hz + box.rx * sx * box.hx;
+      const pz = box.cz + box.fz * sz * box.hz + box.rz * sx * box.hx;
+      const pn = px * dirX + pz * dirZ;
+      const pt = px * tanX + pz * tanZ;
+      cornersN.push(pn);
+      cornersT.push(pt);
+      if (pn > maxN) maxN = pn;
+    }
+  }
+
+  let minT = Infinity;
+  let maxT = -Infinity;
+  let sumN = 0;
+  let sumT = 0;
+  let count = 0;
+  // Допуск 0.16 м объединяет два угла одной грани при касании борт-в-борт или бампер-в-дверь
+  for (let i = 0; i < 4; i++) {
+    if (maxN - cornersN[i] <= 0.16) {
+      sumN += cornersN[i];
+      sumT += cornersT[i];
+      if (cornersT[i] < minT) minT = cornersT[i];
+      if (cornersT[i] > maxT) maxT = cornersT[i];
+      count++;
+    }
+  }
+  return {
+    avgN: count > 0 ? sumN / count : maxN,
+    minT,
+    maxT,
+    avgT: count > 0 ? sumT / count : (cornersT[0] + cornersT[1] + cornersT[2] + cornersT[3]) * 0.25,
+  };
+}
+
 /**
- * Двухсферная модель кузова (передний и задний бампер вдоль продольной оси):
- * точнее одиночного круга на грузовиках (ЗИЛ/КамАЗ) и даёт честный момент разворота при боковом ударе.
+ * Точная проверка столкновения 2D ориентированных прямоугольников (OBB) методом SAT
+ * по реальным длине и ширине кузова. Исключает «провал» бампера в середину двери при T-ударе.
  * Нормаль (nx, nz) направлена от B к A.
  */
 export function resolveCarPairCollision(a: CarPairInput, b: CarPairInput): CarPairCollisionResult | null {
@@ -365,65 +454,70 @@ export function resolveCarPairCollision(a: CarPairInput, b: CarPairInput): CarPa
     return null;
   }
 
-  // Быстрый предфильтр по расстоянию между центрами
-  const broadDist = (dimA.length + dimB.length) * 0.55 + 0.8;
+  // Быстрый предфильтр по диагоналям
+  const diagA = Math.hypot(dimA.width * 0.5, dimA.length * 0.5);
+  const diagB = Math.hypot(dimB.width * 0.5, dimB.length * 0.5);
   const cdx = a.x - b.x;
   const cdz = a.z - b.z;
-  if (cdx * cdx + cdz * cdz > broadDist * broadDist) return null;
+  const maxBroad = diagA + diagB + 0.05;
+  if (cdx * cdx + cdz * cdz > maxBroad * maxBroad) return null;
 
-  const rA = dimA.width * 0.52;
-  const rB = dimB.width * 0.52;
-  const offA = Math.max(0.35, dimA.length * 0.5 - rA);
-  const offB = Math.max(0.35, dimB.length * 0.5 - rB);
+  const obbA = makeObb2D(a, dimA);
+  const obbB = makeObb2D(b, dimB);
 
-  const fwdA = quatForwardXZ(a.qx, a.qy, a.qz, a.qw);
-  const fwdB = quatForwardXZ(b.qx, b.qy, b.qz, b.qw);
+  const axesX = [obbA.fx, obbA.rx, obbB.fx, obbB.rx];
+  const axesZ = [obbA.fz, obbA.rz, obbB.fz, obbB.rz];
 
-  let bestPen = 0;
+  let minPen = Infinity;
   let bestNx = 1;
   let bestNz = 0;
-  let bestAx = a.x;
-  let bestAz = a.z;
-  let bestBx = b.x;
-  let bestBz = b.z;
 
-  const minSum = rA + rB;
-  for (const sA of [-1, 1]) {
-    const ax = a.x + fwdA.fx * sA * offA;
-    const az = a.z + fwdA.fz * sA * offA;
-    for (const sB of [-1, 1]) {
-      const bx = b.x + fwdB.fx * sB * offB;
-      const bz = b.z + fwdB.fz * sB * offB;
-      const dx = ax - bx;
-      const dz = az - bz;
-      const dist = Math.hypot(dx, dz);
-      const pen = minSum - dist;
-      if (pen > bestPen) {
-        bestPen = pen;
-        if (dist > 0.001) {
-          bestNx = dx / dist;
-          bestNz = dz / dist;
-        } else {
-          const fallbackLen = Math.hypot(cdx, cdz);
-          bestNx = fallbackLen > 0.001 ? cdx / fallbackLen : 1;
-          bestNz = fallbackLen > 0.001 ? cdz / fallbackLen : 0;
-        }
-        bestAx = ax;
-        bestAz = az;
-        bestBx = bx;
-        bestBz = bz;
+  for (let i = 0; i < 4; i++) {
+    const ax = axesX[i];
+    const az = axesZ[i];
+    const radA =
+      obbA.hz * Math.abs(obbA.fx * ax + obbA.fz * az) +
+      obbA.hx * Math.abs(obbA.rx * ax + obbA.rz * az);
+    const radB =
+      obbB.hz * Math.abs(obbB.fx * ax + obbB.fz * az) +
+      obbB.hx * Math.abs(obbB.rx * ax + obbB.rz * az);
+    const dist = cdx * ax + cdz * az;
+    const pen = radA + radB - Math.abs(dist);
+    if (pen <= 0) return null;
+    if (pen < minPen) {
+      minPen = pen;
+      if (dist >= 0) {
+        bestNx = ax;
+        bestNz = az;
+      } else {
+        bestNx = -ax;
+        bestNz = -az;
       }
     }
   }
 
-  if (bestPen <= 0.01) return null;
+  if (minPen <= 0.005 || !Number.isFinite(minPen)) return null;
+
+  // Касательный вектор для определения точки контакта на пересекающейся грани
+  const tx = -bestNz;
+  const tz = bestNx;
+  const supA = supportTangentRange(obbA, -bestNx, -bestNz, tx, tz);
+  const supB = supportTangentRange(obbB, bestNx, bestNz, tx, tz);
+
+  // Точка контакта берётся в центре пересечения граней (корректный момент разворота при T-ударе)
+  const ovMinT = Math.max(supA.minT, supB.minT);
+  const ovMaxT = Math.min(supA.maxT, supB.maxT);
+  const contactT = ovMaxT >= ovMinT ? (ovMinT + ovMaxT) * 0.5 : (supA.avgT + supB.avgT) * 0.5;
+  const contactN = (-(supA.avgN) + supB.avgN) * 0.5;
+  const contactX = bestNx * contactN + tx * contactT;
+  const contactZ = bestNz * contactN + tz * contactT;
 
   const invMA = 1 / dimA.massKg;
   const invMB = 1 / dimB.massKg;
   const invMSum = invMA + invMB;
 
-  const pushA = Math.min(0.65, bestPen * (invMA / invMSum) * 1.05);
-  const pushB = Math.min(0.65, bestPen * (invMB / invMSum) * 1.05);
+  const pushA = Math.min(0.85, minPen * (invMA / invMSum) * 1.05);
+  const pushB = Math.min(0.85, minPen * (invMB / invMSum) * 1.05);
 
   const rvx = a.vx - b.vx;
   const rvz = a.vz - b.vz;
@@ -439,7 +533,7 @@ export function resolveCarPairCollision(a: CarPairInput, b: CarPairInput): CarPa
 
   if (vn < 0) {
     impactSpeed = -vn;
-    const restitution = impactSpeed > 3.5 ? 0.36 : 0.14;
+    const restitution = impactSpeed > 3.5 ? 0.36 : 0.12;
     const j = (-(1 + restitution) * vn) / invMSum;
     const jClamped = Math.min(j, 240000);
 
@@ -449,10 +543,8 @@ export function resolveCarPairCollision(a: CarPairInput, b: CarPairInput): CarPa
     dvBz = -jClamped * invMB * bestNz;
 
     // Трение при скользящем контакте бортов
-    const tx = -bestNz;
-    const tz = bestNx;
     const vt = rvx * tx + rvz * tz;
-    const jt = -vt / invMSum * 0.18;
+    const jt = (-vt / invMSum) * 0.18;
     dvAx += jt * invMA * tx;
     dvAz += jt * invMA * tz;
     dvBx -= jt * invMB * tx;
@@ -461,10 +553,10 @@ export function resolveCarPairCollision(a: CarPairInput, b: CarPairInput): CarPa
     // Вращательный момент (r x J) вокруг оси Y в зависимости от плеча удара
     const inertiaA = Math.max(800, dimA.massKg * (dimA.length * dimA.length + dimA.width * dimA.width) * 0.1);
     const inertiaB = Math.max(800, dimB.massKg * (dimB.length * dimB.length + dimB.width * dimB.width) * 0.1);
-    const rAx = bestAx - a.x;
-    const rAz = bestAz - a.z;
-    const rBx = bestBx - b.x;
-    const rBz = bestBz - b.z;
+    const rAx = contactX - a.x;
+    const rAz = contactZ - a.z;
+    const rBx = contactX - b.x;
+    const rBz = contactZ - b.z;
     const torqueA = rAz * (jClamped * bestNx) - rAx * (jClamped * bestNz);
     const torqueB = rBz * (-jClamped * bestNx) - rBx * (-jClamped * bestNz);
     dYawA = Math.max(-2.6, Math.min(2.6, (torqueA / inertiaA) * 0.45));
@@ -483,6 +575,7 @@ export function resolveCarPairCollision(a: CarPairInput, b: CarPairInput): CarPa
     dYawB,
     pushA,
     pushB,
+    penetration: minPen,
     impactSpeed,
   };
 }

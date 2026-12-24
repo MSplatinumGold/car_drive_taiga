@@ -1069,8 +1069,12 @@ export class VehiclePhysics {
         _wFwd.addScaledVector(_contactN, -fwdDotN).normalize();
         _wRight.crossVectors(_contactN, _wFwd).normalize();
 
-        // Скорость в пятне контакта
-        _velAtWheel.crossVectors(this.angVel, _r).add(this.vel);
+        // Скорость в пятне контакта берётся на том же плече ниже ЦТ, куда прикладывается сила шины.
+        // Иначе при выборке на верхней опоре (+attachLocalY) крен вызывает силу с обратным знаком момента
+        // и запускает незатухающую раскачку (вплоть до отрыва борта и 4671 Н / air).
+        const contactArmY = -(effCgHeight + cargoMass * 0.0011) * (0.94 + comp * 0.1);
+        _contactR.set(_r.x, contactArmY, _r.z);
+        _velAtWheel.crossVectors(this.angVel, _contactR).add(this.vel);
         const vLong = _velAtWheel.dot(_wFwd);
         const vLat = _velAtWheel.dot(_wRight);
 
@@ -1232,14 +1236,13 @@ export class VehiclePhysics {
         _forceSum.addScaledVector(_wFwd, totalFLong);
         _forceSum.addScaledVector(_wRight, fLat);
 
-        const armY = -(effCgHeight + cargoMass * 0.0011) * (0.94 + comp * 0.1);
+        // Полноценное плечо ЦТ (совпадает с _contactR для выборки скорости в пятне контакта)
         _v.set(
           _wFwd.x * totalFLong + _wRight.x * fLat,
           _wFwd.y * totalFLong + _wRight.y * fLat,
           _wFwd.z * totalFLong + _wRight.z * fLat
         );
-        // Полноценное плечо ЦТ (без занижения *0.32!) — реальный перенос веса и возможность переворота
-        _tmpTorque.set(_r.x, armY, _r.z).cross(_v);
+        _tmpTorque.copy(_contactR).cross(_v);
         _torqueSum.add(_tmpTorque);
       } else {
         w.grounded = false;
@@ -1658,8 +1661,8 @@ export class VehiclePhysics {
     nx: number,
     nz: number
   ): void {
-    const safePushX = Math.max(-0.8, Math.min(0.8, pushX));
-    const safePushZ = Math.max(-0.8, Math.min(0.8, pushZ));
+    const safePushX = Math.max(-1.8, Math.min(1.8, pushX));
+    const safePushZ = Math.max(-1.8, Math.min(1.8, pushZ));
     this.pos.x += safePushX;
     this.pos.z += safePushZ;
 

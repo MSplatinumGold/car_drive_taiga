@@ -74,6 +74,24 @@ function getJsHeapMb(): { used: string; total: string; limit: string } | null {
   };
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б';
+  if (bytes < 1024) return `${Math.round(bytes)} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} МБ`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} ГБ`;
+}
+
+function formatUptime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}ч ${m}м`;
+  if (m > 0) return `${m}м ${rem}с`;
+  return `${rem}с`;
+}
+
 export function DebugPanel({
   open,
   onClose,
@@ -93,6 +111,40 @@ export function DebugPanel({
   });
   const [tpX, setTpX] = useState('0');
   const [tpZ, setTpZ] = useState('7');
+  const [polledTraffic, setPolledTraffic] = useState<{
+    uptimeSec: number;
+    bytesIn: number;
+    bytesOut: number;
+    totalBytes: number;
+    msgsIn: number;
+    msgsOut: number;
+  } | null>(null);
+
+  // Опрос общего трафика сервера пока открыта панель (работает даже если клиент офлайн).
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/mp/info', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (alive && data && data.traffic) {
+          setPolledTraffic(data.traffic);
+        }
+      } catch {
+        // Если сервер недоступен, остаётся последнее известное значение из pong
+      }
+    };
+    void poll();
+    const tid = window.setInterval(() => {
+      void poll();
+    }, 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(tid);
+    };
+  }, [open]);
 
   // Сбор телеметрии и PerformanceObserver включаются ТОЛЬКО пока панель открыта (низкий оверхед).
   useEffect(() => {
@@ -512,6 +564,34 @@ export function DebugPanel({
                       {snap.mp.collisionsLocal} / {snap.mp.collisionsServer}
                     </span>
                   </div>
+                  <div className="col-span-2 mt-0.5 flex justify-between border-t border-slate-400/15 pt-1 tabular-nums">
+                    <span className="text-slate-400">Клиент (TX / RX)</span>
+                    <span className="text-slate-200">
+                      {formatBytes(snap.mp.clientBytesTx)} / {formatBytes(snap.mp.clientBytesRx)}
+                    </span>
+                  </div>
+                  {(() => {
+                    const st = polledTraffic ?? snap.mp.serverTraffic;
+                    if (!st) return null;
+                    return (
+                      <>
+                        <div className="col-span-2 flex justify-between tabular-nums">
+                          <span className="text-slate-400">
+                            Сервер всего ({formatUptime(st.uptimeSec)})
+                          </span>
+                          <span className="font-semibold text-amber-300">
+                            {formatBytes(st.totalBytes)}
+                          </span>
+                        </div>
+                        <div className="col-span-2 flex justify-between text-[10px] tabular-nums">
+                          <span className="text-slate-400">Сервер Вх / Исх</span>
+                          <span className="text-slate-300">
+                            {formatBytes(st.bytesIn)} / {formatBytes(st.bytesOut)}
+                          </span>
+                        </div>
+                      </>
+                    );
+                  })()}
                   {snap.mp.lastError && (
                     <div className="col-span-2 truncate text-[10px] text-rose-300">
                       {snap.mp.lastError}

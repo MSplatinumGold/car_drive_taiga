@@ -1,11 +1,15 @@
-import { Check, PaintBucket, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import { Check, Fuel, PaintBucket, RotateCcw, SlidersHorizontal, Truck, Wrench, X } from 'lucide-react';
 import {
   BETA_ONLY_ZHIGULI,
+  calcPartRepairCostRub,
+  calcRefuelCostRub,
   DEFAULT_TUNING,
   DIFF_MODE_OPTIONS,
   ENGINE_STAGE_OPTIONS,
+  REPAIR_FULL_COST_RUB,
   SOVIET_PAINTS,
   TIRE_COMPOUND_OPTIONS,
+  TOW_TRUCK_COST_RUB,
   UPGRADE_CATALOG,
   VEHICLE_SPECS,
   VISIBLE_VEHICLE_ORDER,
@@ -22,6 +26,10 @@ interface BaseModalProps {
   onBuyUpgrade: (id: UpgradeId) => void;
   onUpdateTuning: (patch: Partial<VehicleTuning>) => void;
   onResetTuning: () => void;
+  onRefuel: () => void;
+  onRepairPart: (part: keyof typeof REPAIR_FULL_COST_RUB) => void;
+  onRepairAll: () => void;
+  onTowPaid: () => void;
 }
 
 export function BaseModal({
@@ -34,6 +42,10 @@ export function BaseModal({
   onBuyUpgrade,
   onUpdateTuning,
   onResetTuning,
+  onRefuel,
+  onRepairPart,
+  onRepairAll,
+  onTowPaid,
 }: BaseModalProps) {
   const activeOwned = save.vehicles[save.activeVehicle];
   const spec = VEHICLE_SPECS[save.activeVehicle];
@@ -44,6 +56,21 @@ export function BaseModal({
     TIRE_COMPOUND_OPTIONS.find((o) => o.id === tuning.tireCompound) ?? TIRE_COMPOUND_OPTIONS[0];
   const diffInfo =
     DIFF_MODE_OPTIONS.find((o) => o.id === tuning.diffMode) ?? DIFF_MODE_OPTIONS[0];
+  const fuelCapL = spec.fuelCapacityL * (activeOwned.upgrades.extra_tank ? 1.35 : 1.0);
+  const fuelMissingL = Math.max(0, fuelCapL - activeOwned.fuelL);
+  const refuelCost = calcRefuelCostRub(fuelMissingL, spec.isDiesel);
+  const fuelPct = Math.max(0, Math.min(100, (activeOwned.fuelL / Math.max(1, fuelCapL)) * 100));
+  const repairParts: Array<{ key: keyof typeof REPAIR_FULL_COST_RUB; label: string }> = [
+    { key: 'engine', label: 'Двигатель' },
+    { key: 'suspension', label: 'Подвеска' },
+    { key: 'brakes', label: 'Тормоза' },
+    { key: 'tires', label: 'Шины' },
+  ];
+  const totalRepairCost = repairParts.reduce(
+    (sum, p) => sum + calcPartRepairCostRub(p.key, activeOwned.wear[p.key]),
+    0
+  );
+  const moneyRub = save.economy.moneyRub;
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060b14]/72 p-4">
@@ -130,6 +157,101 @@ export function BaseModal({
               >
                 {trailerAttached ? 'Отцепить прицеп' : 'Прицепить бесплатно'}
               </button>
+            </div>
+
+            {/* Service Station / Fuel & Repair (Step 17) */}
+            <div className="rounded-xl border border-slate-400/20 bg-[#111b2e] p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <Wrench className="h-4 w-4 text-amber-400" />
+                  АЗС и СТО ({spec.name})
+                </div>
+                <div className="text-xs font-bold text-emerald-400 tabular-nums">
+                  Баланс: {moneyRub.toLocaleString('ru-RU')} ₽
+                </div>
+              </div>
+
+              {/* Fuel bar + refuel */}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-400/15 bg-[#152038] px-3 py-2.5">
+                <div className="min-w-[180px] flex-1">
+                  <div className="mb-1 flex items-center justify-between text-xs tabular-nums">
+                    <span className="flex items-center gap-1.5 font-semibold text-slate-200">
+                      <Fuel className="h-3.5 w-3.5 text-amber-400" />
+                      Топливо ({spec.isDiesel ? 'ДТ' : 'АИ-92'})
+                    </span>
+                    <span className={fuelPct < 20 ? 'font-bold text-rose-400' : 'text-slate-300'}>
+                      {activeOwned.fuelL.toFixed(1)} / {fuelCapL.toFixed(0)} л ({Math.round(fuelPct)}%)
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full"
+                      style={{
+                        width: `${fuelPct}%`,
+                        background: fuelPct < 20 ? '#ef4444' : fuelPct < 45 ? '#f59e0b' : '#22c55e',
+                      }}
+                    />
+                  </div>
+                </div>
+                <button
+                  onClick={onRefuel}
+                  disabled={refuelCost <= 0}
+                  className="cursor-pointer rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+                >
+                  {refuelCost > 0 ? `Заправить (${refuelCost.toLocaleString('ru-RU')} ₽)` : 'Полный бак'}
+                </button>
+              </div>
+
+              {/* Wear parts */}
+              <div className="grid gap-2 sm:grid-cols-2">
+                {repairParts.map(({ key, label }) => {
+                  const pct = Math.round(activeOwned.wear[key] * 100);
+                  const cost = calcPartRepairCostRub(key, activeOwned.wear[key]);
+                  const barColor = pct <= 20 ? '#ef4444' : pct <= 55 ? '#f59e0b' : '#22c55e';
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-400/15 bg-[#152038] px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1 flex items-center justify-between text-[11px] tabular-nums">
+                          <span className="font-semibold text-slate-200">{label}</span>
+                          <span style={{ color: barColor }}>{pct}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                          <div className="h-full" style={{ width: `${pct}%`, background: barColor }} />
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => onRepairPart(key)}
+                        disabled={cost <= 0 || moneyRub < cost}
+                        className="shrink-0 cursor-pointer rounded-md border border-slate-400/25 bg-[#0b1220] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:border-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {cost > 0 ? `${cost.toLocaleString('ru-RU')} ₽` : 'ОК'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  onClick={onRepairAll}
+                  disabled={totalRepairCost <= 0 || moneyRub < totalRepairCost}
+                  className="cursor-pointer rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+                >
+                  {totalRepairCost > 0
+                    ? `Починить всё (${totalRepairCost.toLocaleString('ru-RU')} ₽)`
+                    : 'Ремонт не требуется'}
+                </button>
+                <button
+                  onClick={onTowPaid}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-400"
+                >
+                  <Truck className="h-3.5 w-3.5 text-amber-400" />
+                  Эвакуатор ({save.economy.tutorialStage !== 'completed' ? 'бесплатно' : `${TOW_TRUCK_COST_RUB.toLocaleString('ru-RU')} ₽`})
+                </button>
+              </div>
             </div>
 
             {/* Paint swatches */}

@@ -129,20 +129,95 @@ export interface VehicleTuning {
   finalDriveMult: number; // 0.85 .. 1.20
 }
 
+export type VehicleLiveryId = 'stock' | 'taxi' | 'delivery' | 'service';
+
+export interface VehicleWearState {
+  engine: number; // 0..1 (1 = новый)
+  suspension: number; // 0..1
+  brakes: number; // 0..1
+  tires: number; // 0..1
+}
+
 export interface VehicleOwnedState {
   color: string;
   upgrades: Record<UpgradeId, boolean>;
   snowCoat: number; // 0..1 accumulated snow/mud
   tuning?: VehicleTuning;
+  owned: boolean;
+  xp: number; // отдельный опыт на каждую машину
+  odometerKm: number;
+  fuelL: number;
+  wear: VehicleWearState;
+  livery: VehicleLiveryId;
+  rareParts: string[]; // ID деталей с коллекционного рынка (шаг 25)
 }
 
-export type CargoKind = 'crate' | 'jerrycan' | 'barrel' | 'generator';
+export type CharacterHatKind = 'none' | 'cap' | 'beanie' | 'ushanka';
+
+export interface CharacterAppearance {
+  name: string;
+  jacketColor: string;
+  pantsColor: string;
+  hatKind: CharacterHatKind;
+  ownedClothingIds: string[];
+}
+
+export type TutorialStageId =
+  | 'welcome'
+  | 'receive_bike'
+  | 'take_first_job'
+  | 'deliver_first_job'
+  | 'completed';
+
+export interface OwnedPropertyEntry {
+  id: string;
+  purchasedAt: number;
+}
+
+export interface OwnedBusinessEntry {
+  id: string;
+  purchasedAt: number;
+  level: number;
+  staffCount: number;
+  lastCollectedAt: number;
+}
+
+export type EmployeeRole = 'courier' | 'driver' | 'mechanic';
+
+export interface HiredEmployeeEntry {
+  id: string;
+  name: string;
+  role: EmployeeRole;
+  businessId: string | null;
+  wagePerHour: number;
+  hiredAt: number;
+}
+
+export interface EconomyState {
+  moneyRub: number;
+  totalEarnedRub: number;
+  totalSpentRub: number;
+  completedJobs: number;
+  tutorialStage: TutorialStageId;
+  giftedBikeReceived: boolean;
+  character: CharacterAppearance;
+  ownedProperties: OwnedPropertyEntry[];
+  ownedBusinesses: OwnedBusinessEntry[];
+  employees: HiredEmployeeEntry[];
+}
+
+export type CargoKind = 'parcel' | 'crate' | 'jerrycan' | 'barrel' | 'generator';
+
+export type CargoSize = 'small' | 'medium' | 'large';
+
+export type CargoMountZone = 'cabin_seat' | 'trunk' | 'roof' | 'bed' | 'trailer';
 
 export interface CargoTemplate {
   kind: CargoKind;
   label: string;
   massKg: number;
   fragility: number; // 0.5..1.5
+  size: CargoSize;
   color: number;
 }
 
@@ -158,8 +233,10 @@ export interface WorldLocation {
 }
 
 export interface SaveState {
+  schemaVersion: number;
   activeVehicle: VehicleId;
   vehicles: Record<VehicleId, VehicleOwnedState>;
+  economy: EconomyState;
   graphics: GraphicsSettings;
   physics: PhysicsSettings;
   audio: AudioSettings;
@@ -276,11 +353,47 @@ export interface HudSnapshot {
   toast: { text: string; tone: 'info' | 'warn' | 'good' | 'bad' } | null;
   cargoSlotsOnRack: number;
   cargoSlotsTotal: number;
+  cargoMassKg: number;
+  cargoMaxPayloadKg: number;
+  cargoOverloadRatio: number; // 0..2+ (>1 = перегруз)
+  cargoIntegrityPct: number;
+  droppedCargoCount: number;
+  nearestDroppedCargoDistM: number | null;
+  nearestDroppedCargoLabel: string | null;
   worldMode: WorldModeId;
   worldX: number;
   worldZ: number;
   biomeLabel: string;
   mpRadarPeers?: MpRadarPeer[];
+  moneyRub: number;
+  fuelL: number;
+  fuelCapL: number;
+  wear: VehicleWearState;
+  isBrokenDown: boolean;
+  breakdownReason: 'fuel' | 'engine' | 'tire' | 'suspension' | null;
+  nearGasStationName: string | null;
+  nearGarageName: string | null;
+  refuelFullCostRub: number;
+  odometerKm: number;
+  activeJob: HudActiveJobSnapshot | null;
+}
+
+export interface HudActiveJobSnapshot {
+  id: string;
+  title: string;
+  stage: 'pickup' | 'deliver';
+  targetName: string;
+  targetDistM: number;
+  /** Угол на точку заказа относительно направления камеры (< 0 слева, > 0 справа). */
+  targetScreenAngleRad: number;
+  cargoCount: number;
+  expectedCargoCount: number;
+  integrityPct: number;
+  elapsedSec: number;
+  parTimeSec: number;
+  potentialPayRub: number;
+  nearTarget: boolean;
+  actionLabel: string;
 }
 
 export interface MpRadarPeer {
@@ -363,6 +476,30 @@ export interface DebugSnapshot {
   queuedChunks: number;
   biomeLabel: string;
   nearestCity: string;
+  economy?: {
+    schemaVersion: number;
+    saveBytes: number;
+    moneyRub: number;
+    totalEarnedRub: number;
+    totalSpentRub: number;
+    completedJobs: number;
+    tutorialStage: TutorialStageId;
+    giftedBikeReceived: boolean;
+    activeVehicleOwned: boolean;
+    activeVehicleXp: number;
+    activeVehicleLevel: number;
+    activeVehicleXpInLevel: number;
+    activeVehicleXpForNext: number;
+    activeVehicleFuelL: number;
+    activeVehicleFuelCapL: number;
+    activeVehicleOdometerKm: number;
+    activeVehicleWear: VehicleWearState;
+    activeVehicleLivery: VehicleLiveryId;
+    ownedVehiclesCount: number;
+    propertiesCount: number;
+    businessesCount: number;
+    employeesCount: number;
+  };
   mp?: {
     status: 'offline' | 'connecting' | 'connected' | 'error';
     roomCode: string | null;

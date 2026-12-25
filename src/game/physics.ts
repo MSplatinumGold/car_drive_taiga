@@ -1,15 +1,23 @@
 import * as THREE from 'three';
 import {
+  CARGO_SIZE_RANK,
   CARGO_TEMPLATES,
+  CARGO_ZONE_LABELS,
   DEFAULT_TUNING,
   DIFF_MODE_OPTIONS,
   ENGINE_STAGE_OPTIONS,
   SURFACE_PHYSICS,
   TIRE_COMPOUND_OPTIONS,
+  TRAILER_CARGO_LIMIT,
+  VEHICLE_CARGO_LIMITS,
   VEHICLE_SPECS,
+  getCargoZoneLocalOffset,
+  getDefaultCargoZonesForVehicle,
+  getZoneLimit,
 } from './constants';
 import type {
   CargoKind,
+  CargoMountZone,
   GearboxMode,
   SeasonType,
   SurfaceType,
@@ -45,21 +53,42 @@ export interface WheelSimState {
 export interface RackCargoItem {
   id: number;
   kind: CargoKind;
+  zone: CargoMountZone;
   massKg: number;
   fragility: number;
   slotIndex: number;
   latchHealth: number; // 0..1
+  integrity: number; // 0..1 (1 = целый)
   attached: boolean;
 }
 
 export interface DroppedCargoItem {
   id: number;
   kind: CargoKind;
+  zone: CargoMountZone;
+  integrity: number; // 0..1
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   rotY: number;
   rotX: number;
 }
+
+export interface CargoStatsSnapshot {
+  attachedCount: number;
+  droppedCount: number;
+  totalMassKg: number;
+  vehicleMassKg: number;
+  roofMassKg: number;
+  trailerMassKg: number;
+  maxPayloadKg: number;
+  overloadRatio: number; // >1.0 = перегруз по машине, крыше или прицепу
+  avgIntegrity01: number;
+  primaryKind: CargoKind | null;
+}
+
+export type LoadCargoResult =
+  | { ok: true; item: RackCargoItem }
+  | { ok: false; reason: string };
 
 export interface PhysicsCallbacks {
   onImpact: (
@@ -69,7 +98,7 @@ export interface PhysicsCallbacks {
   ) => void;
   onGearShift: () => void;
   onStall: () => void;
-  onCargoDrop: (kind: CargoKind) => void;
+  onCargoDrop: (kind: CargoKind, integrity: number, zone: CargoMountZone) => void;
   onBranchSnap?: () => void;
 }
 
@@ -185,6 +214,7 @@ export class VehiclePhysics {
   public readonly prevWheelSpin = [0, 0, 0, 0];
   public readonly prevWheelSteer = [0, 0, 0, 0];
   public readonly vel = new THREE.Vector3();
+  private readonly prevVel = new THREE.Vector3();
   public readonly angVel = new THREE.Vector3();
 
   public readonly wheels: WheelSimState[] = [];
@@ -196,6 +226,9 @@ export class VehiclePhysics {
   public gear = 0; // -1=R, 0=N, 1..5
   public rpm = 900;
   public engineRunning = true;
+  public isBrokenDown = false;
+  public breakdownReason: 'fuel' | 'engine' | 'tire' | 'suspension' | null = null;
+  private impactWearCooldown = 0;
   public turboBoost = 0;
   public lowRange = false;
   public diffLock = false;
@@ -301,10 +334,77 @@ export class VehiclePhysics {
     if (!owned.upgrades.chains) this.chainsEquipped = false;
     if (!this.spec.hasLowRange) this.lowRange = false;
     if (!this.spec.hasDiffLock) this.diffLock = false;
+    this.syncBreakdownState();
 
     if (!preserveTransform) {
       const sp = this.world.getDefaultSpawn();
       this.resetAt(sp.x, sp.z, sp.headingRad);
+    }
+  }
+
+  public getFuelCapacityL(): number {
+    return this.spec.fuelCapacityL * (this.owned.upgrades.extra_tank ? 1.35 : 1.0);
+  }
+
+  public syncBreakdownState(): void {
+    if (this.owned.wear.engine <= 0.001) {
+      this.isBrokenDown = true;
+      this.breakdownReason = 'engine';
+      this.engineRunning = false;
+      this.rpm = 0;
+    } else if (this.owned.wear.tires <= 0.001) {
+      this.isBrokenDown = true;
+      this.breakdownReason = 'tire';
+      this.engineRunning = false;
+      this.rpm = 0;
+    } else if (this.owned.wear.suspension <= 0.001) {
+      this.isBrokenDown = true;
+      this.breakdownReason = 'suspension';
+      this.engineRunning = false;
+      this.rpm = 0;
+    } else if (this.owned.fuelL <= 0.001) {
+      this.isBrokenDown = true;
+      this.breakdownReason = 'fuel';
+      this.engineRunning = false;
+      this.rpm = 0;
+    } else {
+      this.isBrokenDown = false;
+      this.breakdownReason = null;
+    }
+  }
+
+  public applyWearFromImpact(strength01: number, isFront: boolean): void {
+    if (this.impactWearCooldown > 0 || strength01 < 0.22) return;
+    this.impactWearCooldown = 0.28;
+    const s = Math.min(1, Math.max(0, strength01));
+    const w = this.owned.wear;
+    // Сильный лобовой удар бьёт мотор и подвеску; боковой/задний — больше ходовую и тормоза/шины.
+    w.engine = Math.max(0, w.engine - s * (isFront ? 0.16 : 0.04));
+    w.suspension = Math.max(0, w.suspension - s * (isFront ? 0.12 : 0.14));
+    w.brakes = Math.max(0, w.brakes - s * 0.05);
+    w.tires = Math.max(0, w.tires - s * 0.04);
+
+    // Повреждение и срыв креплений груза при ударе (в салоне/багажнике безопаснее, чем на крыше).
+    const hasRoofbox = this.owned.upgrades.roofbox;
+    for (let i = 0; i < this.rackCargo.length; i++) {
+      const item = this.rackCargo[i];
+      if (!item.attached) continue;
+      const mount = getCargoZoneLocalOffset(this.spec, item.zone, item.slotIndex, hasRoofbox);
+      const dmg = s * item.fragility * mount.damageMult * 0.42;
+      item.integrity = Math.max(0, item.integrity - dmg);
+      if (s >= 0.25) {
+        const latchLoss = (s - 0.12) * (item.fragility / mount.latchMult) * 1.15;
+        item.latchHealth -= latchLoss;
+        if (item.latchHealth <= 0) {
+          this.dropCargoItem(item, 0.14);
+        }
+      }
+    }
+
+    const wasBroken = this.isBrokenDown;
+    this.syncBreakdownState();
+    if (!wasBroken && this.isBrokenDown) {
+      this.cb.onStall();
     }
   }
 
@@ -361,8 +461,9 @@ export class VehiclePhysics {
     this.vel.set(0, 0, 0);
     this.angVel.set(0, 0, 0);
     this.gear = 0;
-    this.rpm = this.spec.idleRpm;
     this.engineRunning = true;
+    this.syncBreakdownState();
+    this.rpm = this.engineRunning ? this.spec.idleRpm : 0;
     this.turboBoost = 0;
     this.steerCurrent = 0;
     this.winchActive = false;
@@ -392,10 +493,20 @@ export class VehiclePhysics {
   }
 
   public setTrailerAttached(attached: boolean): void {
+    const wasAttached = this.trailerAttached;
     this.trailerAttached = attached;
     if (attached) {
       this.snapTrailerBehindCar();
     } else {
+      // При отцепке прицепа с грузом аккуратно выгружаем его на землю в позиции прицепа.
+      if (wasAttached) {
+        for (let i = 0; i < this.rackCargo.length; i++) {
+          const item = this.rackCargo[i];
+          if (item.attached && item.zone === 'trailer') {
+            this.dropCargoItem(item, 0);
+          }
+        }
+      }
       this.trailerHitchAngle = 0;
     }
   }
@@ -419,20 +530,122 @@ export class VehiclePhysics {
     this.prevTrailerWheelSpin = this.trailerWheelSpin;
   }
 
-  public setOrderCargo(items: CargoKind[]): void {
-    this.rackCargo = items.map((kind, i) => {
-      const tpl = CARGO_TEMPLATES[kind];
+  private getZoneSlotIndex(zone: CargoMountZone): number {
+    let idx = 0;
+    const used = new Set<number>();
+    for (const r of this.rackCargo) {
+      if (r.attached && r.zone === zone) used.add(r.slotIndex);
+    }
+    while (used.has(idx)) idx++;
+    return idx;
+  }
+
+  public getZoneUsage(zone: CargoMountZone): { count: number; massKg: number } {
+    let count = 0;
+    let massKg = 0;
+    for (let i = 0; i < this.rackCargo.length; i++) {
+      const r = this.rackCargo[i];
+      if (r.attached && r.zone === zone) {
+        count++;
+        massKg += r.massKg;
+      }
+    }
+    return { count, massKg };
+  }
+
+  public canLoadCargo(kind: CargoKind, zone: CargoMountZone): { ok: true } | { ok: false; reason: string } {
+    if (zone === 'trailer' && !this.trailerAttached) {
+      return { ok: false, reason: 'Прицеп не прицеплен' };
+    }
+    const zLimit = getZoneLimit(this.vehicleId, zone);
+    if (!zLimit) {
+      return { ok: false, reason: `У этой машины нет зоны «${CARGO_ZONE_LABELS[zone]}»` };
+    }
+    const tpl = CARGO_TEMPLATES[kind];
+    if (CARGO_SIZE_RANK[tpl.size] > CARGO_SIZE_RANK[zLimit.maxSize]) {
       return {
-        id: this.nextCargoId++,
-        kind,
-        massKg: tpl.massKg,
-        fragility: tpl.fragility,
-        slotIndex: i,
-        latchHealth: 1,
-        attached: true,
+        ok: false,
+        reason: `«${tpl.label}» не помещается по габаритам в «${CARGO_ZONE_LABELS[zone]}»`,
       };
-    });
+    }
+    const usage = this.getZoneUsage(zone);
+    if (usage.count >= zLimit.maxSlots) {
+      return {
+        ok: false,
+        reason: `Нет места в зоне «${CARGO_ZONE_LABELS[zone]}» (${usage.count}/${zLimit.maxSlots})`,
+      };
+    }
+    const vLimit = VEHICLE_CARGO_LIMITS[this.vehicleId];
+    const zoneHardMax =
+      zLimit.maxWeightKg * (zone === 'trailer' ? 1.25 : vLimit.hardOverloadMult);
+    if (usage.massKg + tpl.massKg > zoneHardMax) {
+      return {
+        ok: false,
+        reason: `Превышен предел веса в «${CARGO_ZONE_LABELS[zone]}» (${usage.massKg + tpl.massKg} > ${Math.round(zoneHardMax)} кг)`,
+      };
+    }
+    if (zone !== 'trailer') {
+      const stats = this.getCargoStats();
+      const hardPayload = vLimit.maxPayloadKg * vLimit.hardOverloadMult;
+      if (stats.vehicleMassKg + tpl.massKg > hardPayload) {
+        return {
+          ok: false,
+          reason: `Критический перегруз авто (${stats.vehicleMassKg + tpl.massKg} > ${Math.round(hardPayload)} кг)`,
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  public loadCargoItem(kind: CargoKind, preferredZone?: CargoMountZone): LoadCargoResult {
+    const zones = getDefaultCargoZonesForVehicle(this.vehicleId, this.trailerAttached);
+    const zone: CargoMountZone =
+      preferredZone && (preferredZone !== 'trailer' || this.trailerAttached)
+        ? preferredZone
+        : zones[0];
+    const check = this.canLoadCargo(kind, zone);
+    if (!check.ok) return check;
+
+    const tpl = CARGO_TEMPLATES[kind];
+    const item: RackCargoItem = {
+      id: this.nextCargoId++,
+      kind,
+      zone,
+      massKg: tpl.massKg,
+      fragility: tpl.fragility,
+      slotIndex: this.getZoneSlotIndex(zone),
+      latchHealth: 1,
+      integrity: 1,
+      attached: true,
+    };
+    this.rackCargo.push(item);
+    return { ok: true, item };
+  }
+
+  public setOrderCargo(items: CargoKind[], preferredZone?: CargoMountZone): void {
+    this.rackCargo = [];
     this.droppedCargo = [];
+    const zones = getDefaultCargoZonesForVehicle(this.vehicleId, this.trailerAttached);
+    for (let i = 0; i < items.length; i++) {
+      const orderZones = preferredZone
+        ? [preferredZone, ...zones.filter((z) => z !== preferredZone)]
+        : zones;
+      for (const z of orderZones) {
+        const res = this.loadCargoItem(items[i], z);
+        if (res.ok) break;
+      }
+    }
+  }
+
+  public dropAllCargoForTest(): number {
+    let dropped = 0;
+    for (let i = 0; i < this.rackCargo.length; i++) {
+      const item = this.rackCargo[i];
+      if (!item.attached) continue;
+      this.dropCargoItem(item, 0.14);
+      dropped++;
+    }
+    return dropped;
   }
 
   public clearOrderCargo(): void {
@@ -440,16 +653,58 @@ export class VehiclePhysics {
     this.droppedCargo = [];
   }
 
-  public getAttachedCargoMass(): number {
-    let m = 0;
+  public getCargoStats(): CargoStatsSnapshot {
+    let attachedCount = 0;
+    let totalMassKg = 0;
+    let vehicleMassKg = 0;
+    let roofMassKg = 0;
+    let trailerMassKg = 0;
+    let integritySum = 0;
+    let primaryKind: CargoKind | null = null;
     for (let i = 0; i < this.rackCargo.length; i++) {
-      if (this.rackCargo[i].attached) m += this.rackCargo[i].massKg;
+      const item = this.rackCargo[i];
+      if (!item.attached) continue;
+      attachedCount++;
+      totalMassKg += item.massKg;
+      integritySum += item.integrity;
+      if (primaryKind === null) primaryKind = item.kind;
+      if (item.zone === 'trailer') {
+        trailerMassKg += item.massKg;
+      } else {
+        vehicleMassKg += item.massKg;
+        if (item.zone === 'roof') roofMassKg += item.massKg;
+      }
     }
-    return m;
+    const vLimit = VEHICLE_CARGO_LIMITS[this.vehicleId];
+    const roofLimit = vLimit.zones.roof;
+    const vehRatio = vehicleMassKg / Math.max(1, vLimit.maxPayloadKg);
+    const roofRatio = roofLimit ? roofMassKg / Math.max(1, roofLimit.maxWeightKg) : 0;
+    const trRatio = trailerMassKg / Math.max(1, TRAILER_CARGO_LIMIT.maxWeightKg);
+    return {
+      attachedCount,
+      droppedCount: this.droppedCargo.length,
+      totalMassKg,
+      vehicleMassKg,
+      roofMassKg,
+      trailerMassKg,
+      maxPayloadKg: vLimit.maxPayloadKg,
+      overloadRatio: Math.max(vehRatio, roofRatio, trRatio),
+      avgIntegrity01: attachedCount > 0 ? integritySum / attachedCount : 1,
+      primaryKind,
+    };
+  }
+
+  public getAttachedCargoMass(): number {
+    return this.getCargoStats().totalMassKg;
   }
 
   public toggleEngine(): boolean {
     if (this.engineRunning) {
+      this.engineRunning = false;
+      return false;
+    }
+    this.syncBreakdownState();
+    if (this.isBrokenDown) {
       this.engineRunning = false;
       return false;
     }
@@ -550,9 +805,13 @@ export class VehiclePhysics {
     return best;
   }
 
-  public tryPickupNearestCargo(): CargoKind | null {
+  public tryPickupNearestCargo(): {
+    kind: CargoKind;
+    integrity: number;
+    zone: CargoMountZone;
+  } | null {
     let bestIdx = -1;
-    let bestD = 5.2;
+    let bestD = 5.8;
     for (let i = 0; i < this.droppedCargo.length; i++) {
       const dc = this.droppedCargo[i];
       const d = Math.hypot(dc.pos.x - this.pos.x, dc.pos.z - this.pos.z);
@@ -563,39 +822,69 @@ export class VehiclePhysics {
     }
     if (bestIdx === -1) return null;
     const picked = this.droppedCargo.splice(bestIdx, 1)[0];
-    const slot = this.rackCargo.find((r) => !r.attached);
+    const allowedZones = getDefaultCargoZonesForVehicle(this.vehicleId, this.trailerAttached);
+    const targetZone: CargoMountZone =
+      picked.zone === 'trailer' && !this.trailerAttached
+        ? allowedZones[0]
+        : picked.zone;
+
+    const slot = this.rackCargo.find((r) => !r.attached && r.id === picked.id);
     if (slot) {
       slot.kind = picked.kind;
+      slot.zone = targetZone;
+      slot.slotIndex = this.getZoneSlotIndex(targetZone);
+      slot.integrity = picked.integrity;
       slot.attached = true;
       slot.latchHealth = 1;
       slot.massKg = CARGO_TEMPLATES[picked.kind].massKg;
+      slot.fragility = CARGO_TEMPLATES[picked.kind].fragility;
     } else {
       this.rackCargo.push({
         id: picked.id,
         kind: picked.kind,
+        zone: targetZone,
         massKg: CARGO_TEMPLATES[picked.kind].massKg,
         fragility: CARGO_TEMPLATES[picked.kind].fragility,
-        slotIndex: this.rackCargo.length,
+        slotIndex: this.getZoneSlotIndex(targetZone),
         latchHealth: 1,
+        integrity: picked.integrity,
         attached: true,
       });
     }
-    return picked.kind;
+    return { kind: picked.kind, integrity: picked.integrity, zone: targetZone };
   }
 
   public getNearestDroppedCargo(): {
     id: number;
     kind: CargoKind;
+    zone: CargoMountZone;
+    integrity: number;
     x: number;
     z: number;
     distance: number;
   } | null {
-    let best: { id: number; kind: CargoKind; x: number; z: number; distance: number } | null = null;
+    let best: {
+      id: number;
+      kind: CargoKind;
+      zone: CargoMountZone;
+      integrity: number;
+      x: number;
+      z: number;
+      distance: number;
+    } | null = null;
     for (let i = 0; i < this.droppedCargo.length; i++) {
       const dc = this.droppedCargo[i];
       const d = Math.hypot(dc.pos.x - this.pos.x, dc.pos.z - this.pos.z);
       if (!best || d < best.distance) {
-        best = { id: dc.id, kind: dc.kind, x: dc.pos.x, z: dc.pos.z, distance: d };
+        best = {
+          id: dc.id,
+          kind: dc.kind,
+          zone: dc.zone,
+          integrity: dc.integrity,
+          x: dc.pos.x,
+          z: dc.pos.z,
+          distance: d,
+        };
       }
     }
     return best;
@@ -606,28 +895,49 @@ export class VehiclePhysics {
     return Math.atan2(_fwd.x, _fwd.z);
   }
 
-  private dropCargoItem(item: RackCargoItem): void {
+  private dropCargoItem(item: RackCargoItem, dropDamageFactor = 0.16): void {
+    if (!item.attached) return;
     item.attached = false;
-    const worldPos = new THREE.Vector3(
-      (item.slotIndex % 2 === 0 ? -0.35 : 0.35),
-      this.spec.roofRackY + 0.35,
-      (Math.floor(item.slotIndex / 2) - 1) * 0.52
-    )
-      .applyQuaternion(this.quat)
-      .add(this.pos);
+    const mount = getCargoZoneLocalOffset(
+      this.spec,
+      item.zone,
+      item.slotIndex,
+      this.owned.upgrades.roofbox
+    );
+    if (dropDamageFactor > 0) {
+      item.integrity = Math.max(
+        0,
+        item.integrity - dropDamageFactor * item.fragility * mount.damageMult
+      );
+    }
+
+    const fromTrailer = item.zone === 'trailer' && this.trailerAttached;
+    const basePos = fromTrailer ? this.trailerPos : this.pos;
+    const baseQuat = fromTrailer ? this.trailerQuat : this.quat;
+
+    const worldPos = new THREE.Vector3(mount.x, mount.y + 0.25, mount.z)
+      .applyQuaternion(baseQuat)
+      .add(basePos);
     const ejectedVel = this.vel.clone();
-    ejectedVel.x += (Math.random() - 0.5) * 3.8;
-    ejectedVel.y += 2.2 + Math.random() * 1.4;
-    ejectedVel.z += (Math.random() - 0.5) * 3.8;
+    if (dropDamageFactor > 0) {
+      ejectedVel.x += (Math.random() - 0.5) * 3.8;
+      ejectedVel.y += 2.2 + Math.random() * 1.4;
+      ejectedVel.z += (Math.random() - 0.5) * 3.8;
+    } else {
+      ejectedVel.multiplyScalar(0.3);
+      ejectedVel.y = 0.4;
+    }
     this.droppedCargo.push({
       id: item.id,
       kind: item.kind,
+      zone: item.zone,
+      integrity: item.integrity,
       pos: worldPos,
       vel: ejectedVel,
       rotY: Math.random() * Math.PI * 2,
       rotX: (Math.random() - 0.5) * 0.4,
     });
-    this.cb.onCargoDrop(item.kind);
+    this.cb.onCargoDrop(item.kind, item.integrity, item.zone);
   }
 
   public step(dt: number, input: VehicleControlsInput): void {
@@ -656,15 +966,32 @@ export class VehiclePhysics {
     _right.set(1, 0, 0).applyQuaternion(this.quat);
     _carUp.set(0, 1, 0).applyQuaternion(this.quat);
 
-    const cargoMass = this.getAttachedCargoMass();
-    const trailerMass = this.trailerAttached ? 920 : 0;
+    const cargoStats = this.getCargoStats();
+    const cargoMass = cargoStats.vehicleMassKg;
+    const trailerMass = this.trailerAttached ? 920 + cargoStats.trailerMassKg : 0;
     const totalMass = this.spec.massKg + cargoMass + trailerMass * 0.42;
     const invMass = 1 / totalMass;
 
+    // Взвешенный подъём ЦТ от груза (крыша сильно увеличивает крен и инерцию, багажник/салон — слабо).
+    let weightedCgShift = 0;
+    let rollInertiaExtra = 0;
+    for (let i = 0; i < this.rackCargo.length; i++) {
+      const item = this.rackCargo[i];
+      if (!item.attached || item.zone === 'trailer') continue;
+      const mount = getCargoZoneLocalOffset(
+        this.spec,
+        item.zone,
+        item.slotIndex,
+        this.owned.upgrades.roofbox
+      );
+      weightedCgShift += item.massKg * mount.cgFactor;
+      rollInertiaExtra += item.massKg * (0.45 + mount.cgFactor * mount.cgFactor * 0.55);
+    }
+
     // Effective inertia tensor (heavy roof cargo boosts roll inertia!)
-    const inertiaPitch = totalMass * (this.spec.bodyLength * this.spec.bodyLength * 0.14);
+    const inertiaPitch = totalMass * (this.spec.bodyLength * this.spec.bodyLength * 0.14) + cargoMass * 0.4;
     const inertiaYaw = totalMass * (this.spec.bodyLength * this.spec.bodyLength * 0.15 + this.spec.bodyWidth * this.spec.bodyWidth * 0.11);
-    const inertiaRoll = totalMass * (this.spec.bodyWidth * this.spec.bodyWidth * 0.24) + cargoMass * 0.9;
+    const inertiaRoll = totalMass * (this.spec.bodyWidth * this.spec.bodyWidth * 0.24) + rollInertiaExtra;
 
     const fwdSpeed = this.vel.dot(_fwd);
     this.speedKmh = fwdSpeed * 3.6;
@@ -680,11 +1007,21 @@ export class VehiclePhysics {
       DIFF_MODE_OPTIONS.find((o) => o.id === tuning.diffMode) ?? DIFF_MODE_OPTIONS[0];
     const effRedline = this.spec.redlineRpm + stageOpt.redlineBonus;
     const effFinalDrive = this.spec.finalDrive * tuning.finalDriveMult;
-    const effSpringStiffness = this.spec.springStiffness * tuning.springRateMult;
-    const effAntiRoll = this.spec.antiRollStiffness * (0.65 + tuning.springRateMult * 0.35);
+    const wear = this.owned.wear;
+    // Износ напрямую ухудшает поведение машины, а не является декоративной шкалой.
+    const engineHealthMult = wear.engine <= 0.001 ? 0 : 0.45 + 0.55 * wear.engine;
+    const suspSpringHealth = 0.78 + 0.22 * wear.suspension;
+    const suspDampHealth = 0.45 + 0.55 * wear.suspension;
+    const brakeHealthMult = 0.35 + 0.65 * wear.brakes;
+    const tireGripHealth = 0.62 + 0.38 * wear.tires;
+    const effSpringStiffness = this.spec.springStiffness * tuning.springRateMult * suspSpringHealth;
+    const effAntiRoll = this.spec.antiRollStiffness * (0.65 + tuning.springRateMult * 0.35) * suspSpringHealth;
     const effCgHeight = Math.max(0.36, this.spec.cgHeight + tuning.rideHeightCm * 0.0085);
     const effBrakeBias = tuning.brakeBiasFront;
     const maxLockRad = THREE.MathUtils.degToRad(tuning.steeringLockDeg);
+
+    if (this.impactWearCooldown > 0) this.impactWearCooldown = Math.max(0, this.impactWearCooldown - dt);
+    this.syncBreakdownState();
 
     // 2. Адекватный угол поворота от скорости: полный выворот на парковке, плавное сужение на трассе
     const speedKmhAbs = absSpeed * 3.6;
@@ -897,7 +1234,13 @@ export class VehiclePhysics {
     const drivetrainEfficiency = this.spec.isAwd ? 0.8 : 0.84;
     const boostMult = this.owned.upgrades.turbo && tuning.engineStage !== 'turbo_sport' ? 1 + this.turboBoost * 0.36 : 1.0;
     const engineTorque = this.engineRunning
-      ? this.spec.peakTorqueNm * stageOpt.torqueMult * baseCurve * boostMult * revLimiter * effectiveThrottle
+      ? this.spec.peakTorqueNm *
+        stageOpt.torqueMult *
+        baseCurve *
+        boostMult *
+        revLimiter *
+        effectiveThrottle *
+        engineHealthMult
       : 0;
     const clutchEngage = 1 - Math.min(1, clutchPedal);
     const totalWheelTorque =
@@ -908,6 +1251,24 @@ export class VehiclePhysics {
     // Reset force & torque accumulators
     _forceSum.set(0, -totalMass * 9.81, 0);
     _torqueSum.set(0, 0, 0);
+
+    // Момент от смещённого груза на сиденьях/в багажнике/на крыше (реально наклоняет подвеску!)
+    if (cargoMass > 0) {
+      for (let i = 0; i < this.rackCargo.length; i++) {
+        const item = this.rackCargo[i];
+        if (!item.attached || item.zone === 'trailer') continue;
+        const mount = getCargoZoneLocalOffset(
+          this.spec,
+          item.zone,
+          item.slotIndex,
+          this.owned.upgrades.roofbox
+        );
+        _v.set(mount.x, 0, mount.z).applyQuaternion(this.quat);
+        _tmpTorque.set(0, -item.massKg * 9.81, 0);
+        _tmpTorque.crossVectors(_v, _tmpTorque);
+        _torqueSum.addScaledVector(_tmpTorque, 0.85);
+      }
+    }
 
     const liftBonus = (this.owned.upgrades.lift ? 0.06 : 0) + tuning.rideHeightCm * 0.01;
     const restLen = Math.max(0.22, this.spec.suspensionRest + liftBonus);
@@ -1037,8 +1398,8 @@ export class VehiclePhysics {
 
         // Гарантированный минимум демпфирования относительно критического для любой машины
         const cCrit = 2 * Math.sqrt(effSpringStiffness * (totalMass * 0.25));
-        const effCompDamp = Math.max(this.spec.compressionDamping, cCrit * 0.65);
-        const effRebDamp = Math.max(this.spec.reboundDamping, cCrit * 0.92);
+        const effCompDamp = Math.max(this.spec.compressionDamping, cCrit * 0.65) * suspDampHealth;
+        const effRebDamp = Math.max(this.spec.reboundDamping, cCrit * 0.92) * suspDampHealth;
         const damp = compVel >= 0 ? effCompDamp : effRebDamp;
 
         // Мягкий энергопоглощающий отбойник: гасит пробой, но НЕ пружинит машину обратно в воздух
@@ -1073,7 +1434,7 @@ export class VehiclePhysics {
         // Скорость в пятне контакта берётся на том же плече ниже ЦТ, куда прикладывается сила шины.
         // Иначе при выборке на верхней опоре (+attachLocalY) крен вызывает силу с обратным знаком момента
         // и запускает незатухающую раскачку (вплоть до отрыва борта и 4671 Н / air).
-        const contactArmY = -(effCgHeight + cargoMass * 0.0011) * (0.94 + comp * 0.1);
+        const contactArmY = -(effCgHeight + weightedCgShift * 0.00095) * (0.94 + comp * 0.1);
         _contactR.set(_r.x, contactArmY, _r.z);
         _velAtWheel.crossVectors(this.angVel, _contactR).add(this.vel);
         const vLong = _velAtWheel.dot(_wFwd);
@@ -1099,7 +1460,7 @@ export class VehiclePhysics {
         } else if (this.chainsEquipped) {
           surfMu *= 1.08;
         }
-        const maxGrip = normalLoad * surfMu;
+        const maxGrip = normalLoad * surfMu * tireGripHealth;
 
         // Тормозной момент (ABS только сглаживает блокировку на скорости)
         const isRearHandbrake = input.handbrake && !w.isFront;
@@ -1108,9 +1469,11 @@ export class VehiclePhysics {
             ? 0.9 + 0.1 * Math.sin(performance.now() * 0.04 + i * 1.4)
             : 1.0;
         const axleShare = w.isFront ? effBrakeBias * 0.5 : (1 - effBrakeBias) * 0.5;
-        const brakeForceMax = isRearHandbrake
-          ? this.spec.brakeForceN * 0.42
-          : effectiveBrake * this.spec.brakeForceN * axleShare * absPulse;
+        const brakeForceMax =
+          (isRearHandbrake
+            ? this.spec.brakeForceN * 0.42
+            : effectiveBrake * this.spec.brakeForceN * axleShare * absPulse) *
+          brakeHealthMult;
         const brakeTorqueMax = brakeForceMax * this.spec.wheelRadius;
 
         // Торможение двигателем, если газ отпущен и передача включена
@@ -1359,6 +1722,60 @@ export class VehiclePhysics {
     _forceSum.y -= this.vel.y * (aeroDrag * speed3D);
     _forceSum.z -= this.vel.z * dragScalar;
 
+    // Расход топлива, пробег и постепенный износ узлов (шаг 17)
+    const distKm = (planarSpeed * dt) / 1000;
+    if (distKm > 0.00001) {
+      this.owned.odometerKm = Math.min(10_000_000, this.owned.odometerKm + distKm);
+    }
+    if (this.engineRunning) {
+      const massRatio = Math.max(0.7, totalMass / 1200);
+      const idleLps = (this.spec.isDiesel ? 0.00038 : 0.00028) * Math.sqrt(massRatio);
+      const rpmFrac = Math.min(1.1, this.rpm / Math.max(1000, effRedline));
+      const baseLPerKm = (this.spec.isDiesel ? 0.52 : 0.36) * Math.pow(massRatio, 0.42) * stageOpt.torqueMult;
+      const loadMult = 0.55 + effectiveThrottle * 0.95 + (this.lowRange ? 0.25 : 0) + (this.trailerAttached ? 0.22 : 0);
+      const burnL = idleLps * dt + distKm * baseLPerKm * loadMult * (0.7 + 0.5 * rpmFrac);
+      this.owned.fuelL = Math.max(0, this.owned.fuelL - burnL);
+
+      // Медленный эксплуатационный износ (ощутим за несколько поездок, но не душит за 30 секунд)
+      const redlineWear = rpmFrac > 0.92 ? 0.00045 * dt : 0;
+      wear.engine = Math.max(0, wear.engine - distKm * 0.0012 - redlineWear);
+      if (this.owned.fuelL <= 0.001 || wear.engine <= 0.001) {
+        this.owned.fuelL = Math.max(0, this.owned.fuelL);
+        this.syncBreakdownState();
+        this.cb.onStall();
+      }
+    }
+    if (distKm > 0) {
+      const offroadMult =
+        this.dominantSurface === 'deep_snow' ? 2.4 : this.dominantSurface === 'gravel' ? 1.5 : 1.0;
+      const slipWear = Math.max(0, this.maxSlip - 0.18) * 0.0028;
+      const loadMult = cargoStats.overloadRatio > 1 ? 1 + (cargoStats.overloadRatio - 1) * 8 : 1;
+      wear.tires = Math.max(0, wear.tires - distKm * (0.0018 + slipWear) * (this.dominantSurface === 'asphalt' ? 1.15 : 0.85) * loadMult);
+      wear.suspension = Math.max(0, wear.suspension - distKm * 0.0014 * offroadMult * loadMult);
+      wear.brakes = Math.max(0, wear.brakes - distKm * (0.0008 + effectiveBrake * 0.0065) * Math.sqrt(loadMult));
+    }
+
+    // Реальный урон от перегруза и пробоя подвески до отбойников (вплоть до разрыва шины / поломки стойки!)
+    let bottomedCount = 0;
+    for (let i = 0; i < 4; i++) {
+      if (this.wheels[i].compression >= 0.92) bottomedCount++;
+    }
+    const excessLoad = Math.max(0, cargoStats.overloadRatio - 1.0);
+    if (excessLoad > 0 || (bottomedCount > 0 && cargoStats.vehicleMassKg > 0)) {
+      const speedFactor = 0.25 + Math.min(2.2, planarSpeed / 12);
+      const bumpFactor = bottomedCount > 0 ? 1 + bottomedCount * 0.65 : 1;
+      const overloadRate = (excessLoad * excessLoad * 0.09 + (excessLoad > 0 ? 0.015 : 0) + (bottomedCount >= 2 ? 0.012 : 0)) * speedFactor * bumpFactor;
+      const wasBroken = this.isBrokenDown;
+      wear.tires = Math.max(0, wear.tires - overloadRate * dt * 1.15);
+      wear.suspension = Math.max(0, wear.suspension - overloadRate * dt * 0.95);
+      if (wear.tires <= 0.001 || wear.suspension <= 0.001) {
+        this.syncBreakdownState();
+        if (!wasBroken && this.isBrokenDown) {
+          this.cb.onStall();
+        }
+      }
+    }
+
     // 8. Winch cable pulling force (no fuel cost!)
     if (input.winchPull) {
       if (!this.winchActive && this.winchAnchor === null) {
@@ -1545,26 +1962,42 @@ export class VehiclePhysics {
     // 11. Static object collisions (trees, rocks, buildings) via O(1) spatial hash
     this.resolveStaticCollisions();
 
-    // 12. Roof cargo latch stress from extreme roll/pitch
+    // 12. Нагрузка на крепления груза от крена/переворота и резких рывков/поворотов
+    const accelG =
+      dt > 1e-4 ? Math.hypot(this.vel.x - this.prevVel.x, this.vel.z - this.prevVel.z) / (dt * 9.81) : 0;
+    this.prevVel.copy(this.vel);
     const tilt = 1 - _carUp.y;
-    if (tilt > 0.32) {
+    if (tilt > 0.26 || accelG > 1.35) {
       for (let i = 0; i < this.rackCargo.length; i++) {
         const item = this.rackCargo[i];
         if (!item.attached) continue;
-        item.latchHealth -= (tilt - 0.25) * item.fragility * dt * 1.4;
+        const mount = getCargoZoneLocalOffset(
+          this.spec,
+          item.zone,
+          item.slotIndex,
+          this.owned.upgrades.roofbox
+        );
+        let stress = 0;
+        if (tilt > 0.26) stress += (tilt - 0.22) * 1.45;
+        if (accelG > 1.35) stress += (accelG - 1.35) * 0.55;
+        item.latchHealth -= stress * (item.fragility / mount.latchMult) * dt;
         if (item.latchHealth <= 0) {
-          this.dropCargoItem(item);
+          this.dropCargoItem(item, 0.18);
         }
       }
     }
 
-    // 13. Simulate dropped world cargo crates resting on snow
+    // 13. Физика выпавших грузов и повреждение при жёстком приземлении
     for (let i = 0; i < this.droppedCargo.length; i++) {
       const dc = this.droppedCargo[i];
       dc.vel.y -= 9.81 * dt;
       dc.pos.addScaledVector(dc.vel, dt);
       const gy = this.world.sampleHeight(dc.pos.x, dc.pos.z) + 0.24;
       if (dc.pos.y < gy) {
+        if (dc.vel.y < -2.6) {
+          const hitDmg = Math.min(0.28, (-dc.vel.y - 2.2) * 0.035) * CARGO_TEMPLATES[dc.kind].fragility;
+          dc.integrity = Math.max(0, dc.integrity - hitDmg);
+        }
         dc.pos.y = gy;
         dc.vel.y = 0;
         dc.vel.x *= Math.exp(-6.5 * dt);

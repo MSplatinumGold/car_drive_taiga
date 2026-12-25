@@ -8,13 +8,29 @@ import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { TaigaAudioEngine } from './audio';
 import { buildCarRig, buildTrailerRig, CarRig, createCargoObject, TrailerRig } from './carBuilder';
 import {
+  CARGO_KIND_ORDER,
+  CARGO_TEMPLATES,
+  CARGO_ZONE_LABELS,
+  calcPartRepairCostRub,
+  calcRefuelCostRub,
+  calcVehicleLevel,
+  DEFAULT_CHARACTER,
   DEFAULT_TUNING,
   ENGINE_STAGE_OPTIONS,
+  getCargoMeshScaleForZone,
+  getCargoZoneLocalOffset,
+  getDefaultCargoZonesForVehicle,
   getLocationById,
   GRAPHICS_PRESETS,
+  MAX_SAFE_MONEY_RUB,
+  MAX_SAFE_XP,
   RADIO_LABELS,
+  REPAIR_FULL_COST_RUB,
   SEASON_LABELS,
+  STARTING_MONEY_RUB,
+  TOW_TRUCK_COST_RUB,
   UPGRADE_CATALOG,
+  VEHICLE_ORDER,
   VEHICLE_SPECS,
   WORLD_LOCATIONS,
 } from './constants';
@@ -23,6 +39,9 @@ import { VehiclePhysics } from './physics';
 import { SnowEffectsSystem } from './snowSystem';
 import {
   detectSoftwareWebGL,
+  exportSaveJson,
+  getStorageUsageBytes,
+  importSaveJson,
   loadSaveState,
   persistSaveState,
   recommendInitialPreset,
@@ -36,6 +55,7 @@ import type {
   GamePhase,
   GraphicsPresetId,
   GraphicsSettings,
+  HudActiveJobSnapshot,
   HudMode,
   HudSnapshot,
   LightMode,
@@ -60,7 +80,19 @@ import { CorridorPropsSystem } from './corridorProps';
 import { CorridorWorld } from './corridorWorld';
 import { TaigaWorldData } from './worldData';
 import type { WorldRuntime } from './worldRuntime';
-import { computeFloatingOriginShift, type WorldModeId } from './worldSchema';
+import {
+  calculateJobPayout,
+  generateJobOffers,
+  getJobEndpointById,
+  type ActiveDeliveryJob,
+  type DeliveryJobOffer,
+  type JobPayoutResult,
+} from './jobs';
+import {
+  getNextTutorialStage,
+  TUTORIAL_FIRST_JOB_BONUS_RUB,
+} from './tutorial';
+import { computeFloatingOriginShift, RUSSIA_CORRIDOR_MANIFEST, type WorldModeId } from './worldSchema';
 import {
   MultiplayerClient,
   type MpUiSnapshot,
@@ -239,6 +271,7 @@ export interface TaigaEngineCallbacks {
   onHudUpdate: (snap: HudSnapshot) => void;
   onSaveUpdate: (save: SaveState) => void;
   onMpUpdate?: (snap: MpUiSnapshot) => void;
+  onJobsUpdate?: () => void;
 }
 
 export class TaigaGameEngine {
@@ -280,6 +313,20 @@ export class TaigaGameEngine {
   private winchLine: THREE.Line;
   private droppedMeshes = new Map<number, THREE.Object3D>();
   private rackMeshes = new Map<number, THREE.Object3D>();
+  private trailerMeshes = new Map<number, THREE.Object3D>();
+  private debugCargoCursor = 0;
+
+  // Система заказов и доставки (шаг 19)
+  private jobBeaconGroup: THREE.Group;
+  private jobBeaconRing: THREE.Mesh;
+  private jobBeaconBeam: THREE.Mesh;
+  private jobBeaconMat: THREE.MeshBasicMaterial;
+  private jobBeaconBeamMat: THREE.MeshBasicMaterial;
+  private jobOffers: DeliveryJobOffer[] = [];
+  private activeJob: ActiveDeliveryJob | null = null;
+  private lastJobPayout: JobPayoutResult | null = null;
+  private jobSeed = 104729;
+  private jobAutoCooldown = 0;
 
   public save: SaveState;
   private phase: GamePhase = 'title';
@@ -296,6 +343,7 @@ export class TaigaGameEngine {
   // Input state
   private held = new Set<string>();
   private typingChat = false;
+  private mpForceSend = false;
   private touch: TouchInputState = {
     throttle: 0,
     brake: 0,
@@ -347,6 +395,7 @@ export class TaigaGameEngine {
   private accumulator = 0;
   private totalTimeSec = 0;
   private hudEmitTimer = 0;
+  private saveSyncTimer = 0;
   private fpsSamples = 0;
   private fpsAccum = 0;
   private frameMsAccum = 0;
@@ -464,15 +513,68 @@ export class TaigaGameEngine {
     this.winchLine.frustumCulled = false;
     this.scene.add(this.winchLine);
 
+    // 3D-маяк точки погрузки/выгрузки активного заказа (скрыт, когда заказа нет)
+    this.jobBeaconGroup = new THREE.Group();
+    this.jobBeaconGroup.visible = false;
+    this.jobBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringGeo = new THREE.RingGeometry(4.2, 5.1, 36);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.jobBeaconRing = new THREE.Mesh(ringGeo, this.jobBeaconMat);
+    this.jobBeaconGroup.add(this.jobBeaconRing);
+
+    this.jobBeaconBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.2,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beamGeo = new THREE.CylinderGeometry(0.9, 1.35, 36, 14, 1, true);
+    this.jobBeaconBeam = new THREE.Mesh(beamGeo, this.jobBeaconBeamMat);
+    this.jobBeaconBeam.position.y = 18;
+    this.jobBeaconGroup.add(this.jobBeaconBeam);
+    this.scene.add(this.jobBeaconGroup);
+
     // Physics
     this.physics = new VehiclePhysics(this.world, {
-      onImpact: (strength) => {
+      onImpact: (strength, _localPt, isFront) => {
         this.shakeIntensity = Math.min(1.0, this.shakeIntensity + strength * 0.65);
         this.audio.playImpact(strength);
+        this.physics.applyWearFromImpact(strength, isFront);
+        if (strength >= 0.35) {
+          this.persistAndNotify();
+        }
       },
       onGearShift: () => this.audio.playGearShift(),
-      onStall: () => {},
-      onCargoDrop: () => {},
+      onStall: () => {
+        if (this.physics.breakdownReason === 'fuel') {
+          this.showToast('Бензин кончился — заправьтесь на АЗС или вызовите эвакуатор (R)', 'bad');
+        } else if (this.physics.breakdownReason === 'engine') {
+          this.showToast('Двигатель сломан — нужен ремонт в гараже/СТО или эвакуатор (R)', 'bad');
+        } else if (this.physics.breakdownReason === 'tire') {
+          this.showToast('Лопнула шина / пробит диск от перегруза — ремонт в СТО (B) или эвакуатор (R)', 'bad');
+        } else if (this.physics.breakdownReason === 'suspension') {
+          this.showToast('Сломана подвеска от перегруза — ремонт в СТО (B) или эвакуатор (R)', 'bad');
+        }
+        this.persistAndNotify();
+      },
+      onCargoDrop: (kind, integrity, zone) => {
+        const tpl = CARGO_TEMPLATES[kind];
+        const pct = Math.round(integrity * 100);
+        this.audio.playImpact(0.42);
+        this.showToast(
+          `Груз выпал: ${tpl.label} (${CARGO_ZONE_LABELS[zone]}, ${pct}%) — подберите (P)`,
+          'warn'
+        );
+        this.syncCargoVisuals();
+        this.emitHud();
+      },
       onBranchSnap: () => {
         this.audio.playBranchSnap();
       },
@@ -510,6 +612,8 @@ export class TaigaGameEngine {
       },
       onCollisionImpulse: (col, myId) => {
         if (!this.mpClient.isCollisionsEnabled()) return;
+        // Инициатор удара уже применил импульс локально на 120 Гц — не бьём его повторно
+        if (col.reportedBy === myId) return;
         const isA = col.aId === myId;
         const dvx = isA ? col.dvAx : col.dvBx;
         const dvz = isA ? col.dvAz : col.dvBz;
@@ -517,10 +621,14 @@ export class TaigaGameEngine {
         const push = isA ? col.pushA : col.pushB;
         const nx = isA ? col.nx : -col.nx;
         const nz = isA ? col.nz : -col.nz;
-        // Мягкое серверное подтверждение, если локальный импульс ещё не отработал
+        // Для подтверждённого репорта от другого игрока применяем полный расчётный импульс сервера
         const otherId = isA ? col.bId : col.aId;
         const lastLocal = this.localPairCooldowns.get(otherId) ?? 0;
-        const factor = performance.now() - lastLocal < MP_COLLISION_COOLDOWN_MS * 1.4 ? 0.35 : 0.9;
+        const factor = col.reportedBy
+          ? 1.0
+          : performance.now() - lastLocal < MP_COLLISION_COOLDOWN_MS * 1.4
+          ? 0.35
+          : 0.9;
         this.physics.applyExternalImpulse(
           dvx * factor,
           dvz * factor,
@@ -531,6 +639,7 @@ export class TaigaGameEngine {
           nx,
           nz
         );
+        this.mpForceSend = true;
       },
       onError: (msg) => {
         this.showToast(msg, 'bad');
@@ -835,6 +944,7 @@ export class TaigaGameEngine {
       );
       this.trailerRig.root.visible = this.physics.trailerAttached;
       this.scene.add(this.trailerRig.root);
+      this.syncCargoVisuals();
       this.remoteCars.setGraphics(
         next.materialTier,
         !this.isSoftwareGl && next.shadowMapSize > 0
@@ -1051,8 +1161,17 @@ export class TaigaGameEngine {
     } else {
       this.activatePolygonWorld(true);
     }
+    // При смене карты сбрасываем заказ старого мира и пересобираем список под новые POI
+    if (this.activeJob && this.activeJob.offer.worldMode !== mode) {
+      this.removeJobCargoIds(this.activeJob.cargoIds);
+      this.activeJob = null;
+      this.jobBeaconGroup.visible = false;
+    }
+    this.jobSeed += 37;
+    this.jobOffers = [];
     this.audio.playClick(true);
     this.persistAndNotify();
+    this.callbacks.onJobsUpdate?.();
   }
 
   public cycleSeason(): void {
@@ -1094,6 +1213,7 @@ export class TaigaGameEngine {
     this.physics.setTrailerAttached(next);
     this.save.trailerAttached = next;
     this.trailerRig.root.visible = next;
+    this.syncCargoVisuals();
     this.audio.playClick(next);
     this.showToast(next ? 'Прицеп прицеплен' : 'Прицеп отцеплен', next ? 'good' : 'info');
     this.persistAndNotify();
@@ -1156,9 +1276,21 @@ export class TaigaGameEngine {
   ): void {
     this.audio.unlock();
     if (action === 'engine') {
-      const ok = this.physics.toggleEngine();
-      if (ok) this.audio.playStarter();
-      this.showToast(ok ? 'Двигатель запущен' : 'Двигатель заглушен', 'info');
+      if (this.physics.isBrokenDown) {
+        const msg =
+          this.physics.breakdownReason === 'fuel'
+            ? 'Бак пуст — заправьтесь или вызовите эвакуатор (R)'
+            : this.physics.breakdownReason === 'tire'
+            ? 'Лопнула шина — отремонтируйте в СТО (B) или эвакуатор (R)'
+            : this.physics.breakdownReason === 'suspension'
+            ? 'Сломана подвеска — отремонтируйте в СТО (B) или эвакуатор (R)'
+            : 'Двигатель сломан — отремонтируйте в СТО (B)';
+        this.showToast(msg, 'bad');
+      } else {
+        const ok = this.physics.toggleEngine();
+        if (ok) this.audio.playStarter();
+        this.showToast(ok ? 'Двигатель запущен' : 'Двигатель заглушен', 'info');
+      }
     } else if (action === 'low') {
       if (!this.physics.spec.hasLowRange) {
         this.showToast('На Жигулях нет понижайки', 'warn');
@@ -1214,6 +1346,8 @@ export class TaigaGameEngine {
       this.audio.setRadioMode(this.radioMode);
       this.audio.playClick(this.radioMode !== 'off');
       this.showToast(`Магнитола: ${RADIO_LABELS[this.radioMode]}`, 'info');
+    } else if (action === 'pickup') {
+      this.pickupNearestCargo();
     } else if (action === 'tow') {
       if (this.physics.isFlipped) {
         this.physics.flipUprightInPlace();
@@ -1221,13 +1355,47 @@ export class TaigaGameEngine {
         this.audio.playClick(true);
         this.showToast('Машина возвращена на колёса', 'good');
       } else {
-        this.towToSawmill();
+        this.towToSawmill(this.physics.isBrokenDown);
       }
     }
     this.emitHud();
   }
 
-  public towToSawmill(): void {
+  public pickupNearestCargo(): boolean {
+    const picked = this.physics.tryPickupNearestCargo();
+    if (!picked) {
+      if (this.physics.droppedCargo.length > 0) {
+        this.showToast('Подъедьте ближе к выпавшему грузу (до 5.8 м)', 'warn');
+      }
+      return false;
+    }
+    const tpl = CARGO_TEMPLATES[picked.kind];
+    this.syncCargoVisuals();
+    this.audio.playClick(true);
+    this.showToast(
+      `Погружено: ${tpl.label} → ${CARGO_ZONE_LABELS[picked.zone]} (${Math.round(picked.integrity * 100)}%)`,
+      'good'
+    );
+    this.emitHud();
+    return true;
+  }
+
+  public towToSawmill(paid = false): void {
+    let towNote = 'бесплатно';
+    if (paid) {
+      const eco = this.save.economy;
+      const inTutorial = eco.tutorialStage !== 'completed';
+      const charge = inTutorial ? 0 : Math.min(eco.moneyRub, TOW_TRUCK_COST_RUB);
+      if (charge > 0) {
+        eco.moneyRub -= charge;
+        eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + charge);
+        towNote = `-${charge.toLocaleString('ru-RU')} ₽`;
+      } else if (inTutorial) {
+        towNote = 'бесплатно (тутор)';
+      } else {
+        towNote = 'в долг (0 ₽)';
+      }
+    }
     if (this.corridorWorld && this.world === this.corridorWorld) {
       this.corridorWorld.resetOriginForWorldPos(920, 0);
       const sp = this.corridorWorld.getDefaultSpawn();
@@ -1241,14 +1409,627 @@ export class TaigaGameEngine {
       this.corridorCities?.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
       this.snapCameraNearCar();
       this.audio.playClick(false);
-      this.showToast('Возврат на выезд из Москвы', 'info');
+      this.showToast(`Эвакуатор на выезд из Москвы (${towNote})`, 'info');
       this.persistAndNotify();
       return;
     }
     this.physics.resetAt(0, 7, 0);
     this.audio.playClick(false);
-    this.showToast('Эвакуация на лесопилку (бесплатно)', 'info');
+    this.showToast(`Эвакуация на лесопилку (${towNote})`, 'info');
     this.persistAndNotify();
+  }
+
+  // --- Gas Station & Service / Repair (Step 17) ---
+  private getWorldXZ(): { worldX: number; worldZ: number; isCorridor: boolean } {
+    const isCorridor = Boolean(this.corridorWorld && this.world === this.corridorWorld);
+    return {
+      isCorridor,
+      worldX: isCorridor
+        ? this.physics.pos.x + this.corridorWorld!.origin.originX
+        : this.physics.pos.x,
+      worldZ: isCorridor
+        ? this.physics.pos.z + this.corridorWorld!.origin.originZ
+        : this.physics.pos.z,
+    };
+  }
+
+  private findNearGasStation(): string | null {
+    const { isCorridor, worldX, worldZ } = this.getWorldXZ();
+    if (isCorridor) {
+      for (const poi of RUSSIA_CORRIDOR_MANIFEST.pois) {
+        if (poi.kind !== 'gas_station') continue;
+        const px = poi.x + (poi.parkingOffset?.x ?? 0);
+        const pz = poi.z + (poi.parkingOffset?.z ?? 0);
+        if (Math.hypot(worldX - px, worldZ - pz) <= poi.radiusM + 14) {
+          return poi.name;
+        }
+      }
+      return null;
+    }
+    const base = getLocationById('sawmill');
+    return Math.hypot(worldX - base.x, worldZ - base.z) <= base.radius + 10 ? 'Колонка на базе' : null;
+  }
+
+  private findNearGarage(): string | null {
+    const { isCorridor, worldX, worldZ } = this.getWorldXZ();
+    if (isCorridor) {
+      for (const poi of RUSSIA_CORRIDOR_MANIFEST.pois) {
+        if (poi.kind !== 'garage') continue;
+        const px = poi.x + (poi.parkingOffset?.x ?? 0);
+        const pz = poi.z + (poi.parkingOffset?.z ?? 0);
+        if (Math.hypot(worldX - px, worldZ - pz) <= poi.radiusM + 16) {
+          return poi.name;
+        }
+      }
+      return null;
+    }
+    const base = getLocationById('sawmill');
+    return Math.hypot(worldX - base.x, worldZ - base.z) <= base.radius + 10 ? base.name : null;
+  }
+
+  public refuelVehicle(): void {
+    const vState = this.save.vehicles[this.save.activeVehicle];
+    const cap = this.physics.getFuelCapacityL();
+    const missing = Math.max(0, cap - vState.fuelL);
+    if (missing <= 0.1) {
+      this.showToast('Бак уже полный', 'info');
+      return;
+    }
+    const cost = calcRefuelCostRub(missing, this.physics.spec.isDiesel);
+    const eco = this.save.economy;
+    if (eco.moneyRub < cost) {
+      const pricePerL = cost / missing;
+      const canBuyL = eco.moneyRub / pricePerL;
+      if (canBuyL < 0.25) {
+        this.showToast(`Не хватает средств (${cost.toLocaleString('ru-RU')} ₽)`, 'bad');
+        return;
+      }
+      const spent = eco.moneyRub;
+      vState.fuelL = Math.min(cap, vState.fuelL + canBuyL);
+      eco.moneyRub = 0;
+      eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + spent);
+      this.physics.syncBreakdownState();
+      this.audio.playClick(true);
+      this.showToast(`Дозаправлено +${canBuyL.toFixed(1)} л (−${spent.toLocaleString('ru-RU')} ₽)`, 'warn');
+      this.persistAndNotify();
+      return;
+    }
+    eco.moneyRub -= cost;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + cost);
+    vState.fuelL = cap;
+    this.physics.syncBreakdownState();
+    this.audio.playClick(true);
+    this.showToast(`Полный бак (+${missing.toFixed(1)} л · −${cost.toLocaleString('ru-RU')} ₽)`, 'good');
+    this.persistAndNotify();
+  }
+
+  public repairPart(part: keyof typeof REPAIR_FULL_COST_RUB): void {
+    const vState = this.save.vehicles[this.save.activeVehicle];
+    const cost = calcPartRepairCostRub(part, vState.wear[part]);
+    if (cost <= 0) {
+      this.showToast('Узел в норме', 'info');
+      return;
+    }
+    const eco = this.save.economy;
+    if (eco.moneyRub < cost) {
+      this.showToast(`Нужно ${cost.toLocaleString('ru-RU')} ₽`, 'bad');
+      return;
+    }
+    eco.moneyRub -= cost;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + cost);
+    vState.wear[part] = 1;
+    this.physics.syncBreakdownState();
+    this.audio.playClick(true);
+    this.showToast(`Ремонт выполнен (−${cost.toLocaleString('ru-RU')} ₽)`, 'good');
+    this.persistAndNotify();
+  }
+
+  public repairAll(): void {
+    const vState = this.save.vehicles[this.save.activeVehicle];
+    const parts: (keyof typeof REPAIR_FULL_COST_RUB)[] = ['engine', 'suspension', 'brakes', 'tires'];
+    let total = 0;
+    for (const p of parts) {
+      total += calcPartRepairCostRub(p, vState.wear[p]);
+    }
+    if (total <= 0) {
+      this.showToast('Машина полностью исправна', 'info');
+      return;
+    }
+    const eco = this.save.economy;
+    if (eco.moneyRub < total) {
+      this.showToast(`Нужно ${total.toLocaleString('ru-RU')} ₽ на полный ремонт`, 'bad');
+      return;
+    }
+    eco.moneyRub -= total;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + total);
+    vState.wear = { engine: 1, suspension: 1, brakes: 1, tires: 1 };
+    this.physics.syncBreakdownState();
+    this.audio.playClick(true);
+    this.showToast(`Полный ремонт (−${total.toLocaleString('ru-RU')} ₽)`, 'good');
+    this.persistAndNotify();
+  }
+
+  public debugDrainFuel(): void {
+    const vState = this.save.vehicles[this.save.activeVehicle];
+    vState.fuelL = 0;
+    this.physics.syncBreakdownState();
+    this.showToast('Бак слит (тест)', 'warn');
+    this.persistAndNotify();
+  }
+
+  public debugBreakEngine(): void {
+    const vState = this.save.vehicles[this.save.activeVehicle];
+    vState.wear.engine = 0;
+    this.physics.syncBreakdownState();
+    this.showToast('Двигатель сломан (тест)', 'bad');
+    this.persistAndNotify();
+  }
+
+  public debugLoadParcel(): void {
+    const zones = getDefaultCargoZonesForVehicle(
+      this.save.activeVehicle,
+      this.physics.trailerAttached
+    );
+    let lastReason = 'Нет свободного места';
+    for (const z of zones) {
+      const res = this.physics.loadCargoItem('parcel', z);
+      if (res.ok) {
+        this.syncCargoVisuals();
+        const stats = this.physics.getCargoStats();
+        const hiddenNote = !getCargoZoneLocalOffset(
+          this.physics.spec,
+          res.item.zone,
+          res.item.slotIndex,
+          this.physics.owned.upgrades.roofbox
+        ).visible
+          ? ' (внутри)'
+          : '';
+        const over = stats.overloadRatio > 1 ? ' · ПЕРЕГРУЗ!' : '';
+        this.showToast(
+          `Коробка (14 кг) → ${CARGO_ZONE_LABELS[res.item.zone]}${hiddenNote}${over}`,
+          stats.overloadRatio > 1 ? 'warn' : 'good'
+        );
+        this.emitHud();
+        return;
+      }
+      lastReason = res.reason;
+    }
+    this.showToast(lastReason, 'bad');
+    this.emitHud();
+  }
+
+  public debugLoadCargo(): void {
+    const zones = getDefaultCargoZonesForVehicle(
+      this.save.activeVehicle,
+      this.physics.trailerAttached
+    );
+    const kind = CARGO_KIND_ORDER[this.debugCargoCursor % CARGO_KIND_ORDER.length];
+    const startZoneIdx = this.debugCargoCursor % zones.length;
+    this.debugCargoCursor++;
+
+    let lastReason = 'Нет свободного места';
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[(startZoneIdx + i) % zones.length];
+      const res = this.physics.loadCargoItem(kind, z);
+      if (res.ok) {
+        this.syncCargoVisuals();
+        const tpl = CARGO_TEMPLATES[res.item.kind];
+        const stats = this.physics.getCargoStats();
+        const hiddenNote = !getCargoZoneLocalOffset(
+          this.physics.spec,
+          res.item.zone,
+          res.item.slotIndex,
+          this.physics.owned.upgrades.roofbox
+        ).visible
+          ? ' (внутри)'
+          : '';
+        const over = stats.overloadRatio > 1 ? ' · ПЕРЕГРУЗ!' : '';
+        this.showToast(
+          `${tpl.label} (${tpl.massKg} кг) → ${CARGO_ZONE_LABELS[res.item.zone]}${hiddenNote}${over}`,
+          stats.overloadRatio > 1 ? 'warn' : 'info'
+        );
+        this.emitHud();
+        return;
+      }
+      lastReason = res.reason;
+    }
+    this.showToast(lastReason, 'bad');
+    this.emitHud();
+  }
+
+  public debugDropCargo(): void {
+    const count = this.physics.dropAllCargoForTest();
+    this.syncCargoVisuals();
+    if (count > 0) {
+      this.showToast(`Сброшено мест груза: ${count}`, 'warn');
+    } else {
+      this.showToast('Нет закреплённого груза для сброса', 'info');
+    }
+    this.emitHud();
+  }
+
+  // ===== Система заказов и доставки (шаг 19) =====
+
+  private getCurrentWorldCoords(): { worldX: number; worldZ: number; originX: number; originZ: number } {
+    const isCorridor = this.corridorWorld && this.world === this.corridorWorld;
+    const originX = isCorridor ? this.corridorWorld!.origin.originX : 0;
+    const originZ = isCorridor ? this.corridorWorld!.origin.originZ : 0;
+    return {
+      worldX: this.physics.pos.x + originX,
+      worldZ: this.physics.pos.z + originZ,
+      originX,
+      originZ,
+    };
+  }
+
+  private ensureJobOffers(): void {
+    const mode = this.world.mode;
+    if (
+      this.jobOffers.length === 0 ||
+      this.jobOffers[0].worldMode !== mode
+    ) {
+      const { worldX, worldZ } = this.getCurrentWorldCoords();
+      this.jobOffers = generateJobOffers(
+        mode,
+        worldX,
+        worldZ,
+        this.save.activeVehicle,
+        this.physics.trailerAttached,
+        this.jobSeed
+      );
+    }
+  }
+
+  public getJobUiState(): {
+    offers: DeliveryJobOffer[];
+    activeJob: ActiveDeliveryJob | null;
+    lastPayout: JobPayoutResult | null;
+  } {
+    this.ensureJobOffers();
+    return {
+      offers: this.jobOffers,
+      activeJob: this.activeJob
+        ? {
+            ...this.activeJob,
+            cargoIds: [...this.activeJob.cargoIds],
+          }
+        : null,
+      lastPayout: this.lastJobPayout,
+    };
+  }
+
+  public refreshJobOffers(): void {
+    this.jobSeed = (this.jobSeed + 7919 + Math.floor(Math.random() * 997)) >>> 0;
+    const { worldX, worldZ } = this.getCurrentWorldCoords();
+    this.jobOffers = generateJobOffers(
+      this.world.mode,
+      worldX,
+      worldZ,
+      this.save.activeVehicle,
+      this.physics.trailerAttached,
+      this.jobSeed
+    );
+    this.audio.playClick(true);
+    this.callbacks.onJobsUpdate?.();
+  }
+
+  public dismissLastJobPayout(): void {
+    this.lastJobPayout = null;
+    this.callbacks.onJobsUpdate?.();
+  }
+
+  private loadJobCargo(offer: DeliveryJobOffer): { ids: number[]; zoneSummary: string } {
+    const zones = getDefaultCargoZonesForVehicle(
+      this.save.activeVehicle,
+      this.physics.trailerAttached
+    );
+    const orderedZones = offer.requiresTrailer
+      ? (['trailer', ...zones.filter((z) => z !== 'trailer')] as typeof zones)
+      : zones;
+
+    const loadedIds: number[] = [];
+    const zoneNames = new Set<string>();
+    for (const kind of offer.cargoItems) {
+      let placed = false;
+      for (const z of orderedZones) {
+        const res = this.physics.loadCargoItem(kind, z);
+        if (res.ok) {
+          loadedIds.push(res.item.id);
+          const mount = getCargoZoneLocalOffset(
+            this.physics.spec,
+            res.item.zone,
+            res.item.slotIndex,
+            this.physics.owned.upgrades.roofbox
+          );
+          zoneNames.add(
+            mount.visible ? CARGO_ZONE_LABELS[res.item.zone] : `${CARGO_ZONE_LABELS[res.item.zone]} (внутри)`
+          );
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        this.showToast(
+          `Не хватило места под «${CARGO_TEMPLATES[kind].label}» — проверьте прицеп или разгрузите авто`,
+          'warn'
+        );
+      }
+    }
+    this.syncCargoVisuals();
+    return { ids: loadedIds, zoneSummary: Array.from(zoneNames).join(', ') };
+  }
+
+  // ===== Сюжетный тутор до первого заработка (шаг 19a) =====
+
+  public advanceTutorial(): void {
+    const next = getNextTutorialStage(this.save.economy.tutorialStage, 'next');
+    if (next === this.save.economy.tutorialStage) return;
+    this.save.economy.tutorialStage = next;
+    this.audio.playClick(true);
+    this.persistAndNotify();
+  }
+
+  public claimTutorialBike(): void {
+    this.save.economy.giftedBikeReceived = true;
+    this.save.economy.tutorialStage = getNextTutorialStage(
+      this.save.economy.tutorialStage,
+      'claim_bike'
+    );
+    this.audio.playClick(true);
+    this.showToast('Подарочный велосипед записан за вами! Теперь возьмите первый заказ (Z)', 'good');
+    this.persistAndNotify();
+  }
+
+  public skipTutorial(): void {
+    this.save.economy.tutorialStage = 'completed';
+    this.audio.playClick(false);
+    this.showToast('Обучение пропущено', 'info');
+    this.persistAndNotify();
+  }
+
+  private removeJobCargoIds(ids: number[]): void {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    this.physics.rackCargo = this.physics.rackCargo.filter((c) => !idSet.has(c.id));
+    this.physics.droppedCargo = this.physics.droppedCargo.filter((d) => !idSet.has(d.id));
+    this.syncCargoVisuals();
+  }
+
+  private getJobTargetRadius(offer: DeliveryJobOffer, stage: 'pickup' | 'deliver'): number {
+    const ep = getJobEndpointById(offer.worldMode, stage === 'pickup' ? offer.fromId : offer.toId);
+    return Math.max(24, (ep?.radiusM ?? 28) + 6);
+  }
+
+  public acceptJob(offerId: string): { ok: true } | { ok: false; reason: string } {
+    this.ensureJobOffers();
+    if (this.activeJob) {
+      return { ok: false, reason: 'Сначала завершите или отмените текущий заказ' };
+    }
+    if (this.physics.isBrokenDown) {
+      return { ok: false, reason: 'Автомобиль неисправен — сначала заправьтесь или отремонтируйте' };
+    }
+    const offer = this.jobOffers.find((o) => o.id === offerId);
+    if (!offer) {
+      return { ok: false, reason: 'Заказ устарел — обновите список' };
+    }
+    if (offer.requiresTrailer && !this.physics.trailerAttached) {
+      this.showToast('Для этого заказа нужен прицеп (Y)', 'warn');
+      return { ok: false, reason: 'Прицепите прицеп (Y)' };
+    }
+
+    const { worldX, worldZ } = this.getCurrentWorldCoords();
+    const distToFrom = Math.hypot(offer.fromX - worldX, offer.fromZ - worldZ);
+    const pickupRad = this.getJobTargetRadius(offer, 'pickup');
+    const canLoadNow = distToFrom <= Math.max(pickupRad + 22, 65);
+
+    this.lastJobPayout = null;
+    if (canLoadNow) {
+      const { ids, zoneSummary } = this.loadJobCargo(offer);
+      if (ids.length === 0) {
+        return { ok: false, reason: 'Нет свободного места для погрузки груза' };
+      }
+      this.activeJob = {
+        offer,
+        stage: 'deliver',
+        elapsedSec: 0,
+        cargoIds: ids,
+        lastIntegrityPct: 100,
+        attachedCount: ids.length,
+      };
+      this.showToast(
+        `Погружено (${zoneSummary})! Везём в: ${offer.toName}`,
+        'good'
+      );
+    } else {
+      this.activeJob = {
+        offer,
+        stage: 'pickup',
+        elapsedSec: 0,
+        cargoIds: [],
+        lastIntegrityPct: 100,
+        attachedCount: 0,
+      };
+      this.showToast(`Едьте на погрузку: ${offer.fromName}`, 'info');
+    }
+    const nextTut = getNextTutorialStage(this.save.economy.tutorialStage, 'job_accepted');
+    if (nextTut !== this.save.economy.tutorialStage) {
+      this.save.economy.tutorialStage = nextTut;
+      this.persistAndNotify();
+    }
+    this.jobAutoCooldown = 1.2;
+    this.audio.playClick(true);
+    this.callbacks.onJobsUpdate?.();
+    this.emitHud();
+    return { ok: true };
+  }
+
+  public cancelActiveJob(): void {
+    if (!this.activeJob) return;
+    this.removeJobCargoIds(this.activeJob.cargoIds);
+    this.activeJob = null;
+    this.jobBeaconGroup.visible = false;
+    this.audio.playClick(false);
+    this.showToast('Заказ отменён, груз выгружен', 'info');
+    this.callbacks.onJobsUpdate?.();
+    this.emitHud();
+  }
+
+  public interactActiveJob(): boolean {
+    if (!this.activeJob) return false;
+    const job = this.activeJob;
+    const { worldX, worldZ } = this.getCurrentWorldCoords();
+    const tx = job.stage === 'pickup' ? job.offer.fromX : job.offer.toX;
+    const tz = job.stage === 'pickup' ? job.offer.fromZ : job.offer.toZ;
+    const dist = Math.hypot(tx - worldX, tz - worldZ);
+    const rad = this.getJobTargetRadius(job.offer, job.stage);
+    if (dist > rad) return false;
+
+    if (job.stage === 'pickup') {
+      if (job.offer.requiresTrailer && !this.physics.trailerAttached) {
+        this.showToast('Для погрузки прицепите прицеп (Y)', 'warn');
+        return false;
+      }
+      const { ids, zoneSummary } = this.loadJobCargo(job.offer);
+      if (ids.length === 0) {
+        this.showToast('Не удалось погрузить заказ — освободите место или прицепите прицеп', 'bad');
+        return false;
+      }
+      job.cargoIds = ids;
+      job.stage = 'deliver';
+      job.attachedCount = ids.length;
+      job.lastIntegrityPct = 100;
+      this.jobAutoCooldown = 1.5;
+      this.audio.playClick(true);
+      this.showToast(
+        `Погружено (${ids.length}: ${zoneSummary}). Везём в: ${job.offer.toName}`,
+        'good'
+      );
+      this.callbacks.onJobsUpdate?.();
+      this.emitHud();
+      return true;
+    }
+
+    // Сдача заказа: учитываем только реально закреплённые на машине/прицепе места этого заказа
+    const idSet = new Set(job.cargoIds);
+    const arrivedIntegrities: number[] = [];
+    for (const item of this.physics.rackCargo) {
+      if (item.attached && idSet.has(item.id)) {
+        arrivedIntegrities.push(item.integrity);
+      }
+    }
+
+    const payoutCore = calculateJobPayout(job.offer, arrivedIntegrities, job.elapsedSec);
+    const vState = this.save.vehicles[this.save.activeVehicle];
+    const prevLevel = calcVehicleLevel(vState.xp).level;
+    vState.xp = Math.min(MAX_SAFE_XP, vState.xp + payoutCore.xpEarned);
+    const newLevel = calcVehicleLevel(vState.xp).level;
+
+    const wasTutorial = this.save.economy.tutorialStage !== 'completed';
+    const tutBonus =
+      wasTutorial && this.save.economy.completedJobs === 0
+        ? TUTORIAL_FIRST_JOB_BONUS_RUB
+        : 0;
+    if (tutBonus > 0) {
+      this.save.economy.giftedBikeReceived = true;
+    }
+    this.save.economy.moneyRub = Math.min(
+      MAX_SAFE_MONEY_RUB,
+      this.save.economy.moneyRub + payoutCore.totalPayRub + tutBonus
+    );
+    this.save.economy.totalEarnedRub = Math.min(
+      MAX_SAFE_MONEY_RUB,
+      this.save.economy.totalEarnedRub + payoutCore.totalPayRub + tutBonus
+    );
+    this.save.economy.completedJobs += 1;
+    if (wasTutorial) {
+      this.save.economy.tutorialStage = getNextTutorialStage(
+        this.save.economy.tutorialStage,
+        'job_delivered'
+      );
+    }
+
+    this.lastJobPayout = {
+      ...payoutCore,
+      totalPayRub: payoutCore.totalPayRub + tutBonus,
+      leveledUp: newLevel > prevLevel,
+      newLevel,
+    };
+
+    this.removeJobCargoIds(job.cargoIds);
+    this.activeJob = null;
+    this.jobBeaconGroup.visible = false;
+    // Обновляем доску заказов рядом с новой точкой выгрузки
+    this.jobSeed = (this.jobSeed + 1009) >>> 0;
+    this.jobOffers = generateJobOffers(
+      this.world.mode,
+      worldX,
+      worldZ,
+      this.save.activeVehicle,
+      this.physics.trailerAttached,
+      this.jobSeed
+    );
+
+    this.audio.playClick(true);
+    this.showToast(
+      `Доставлено! +${(payoutCore.totalPayRub + tutBonus).toLocaleString('ru-RU')} ₽` +
+        (tutBonus > 0 ? ` (вкл. бонус +${tutBonus} ₽)` : '') +
+        ` · +${payoutCore.xpEarned} XP` +
+        (newLevel > prevLevel ? ` · Новый уровень ${newLevel}!` : ''),
+      'good'
+    );
+    this.persistAndNotify();
+    this.callbacks.onJobsUpdate?.();
+    return true;
+  }
+
+  private tickActiveJob(dt: number): void {
+    const job = this.activeJob;
+    if (!job) {
+      this.jobBeaconGroup.visible = false;
+      return;
+    }
+
+    job.elapsedSec += dt;
+    if (this.jobAutoCooldown > 0) this.jobAutoCooldown -= dt;
+
+    if (job.stage === 'deliver' && job.cargoIds.length > 0) {
+      const idSet = new Set(job.cargoIds);
+      let cnt = 0;
+      let intSum = 0;
+      for (const item of this.physics.rackCargo) {
+        if (item.attached && idSet.has(item.id)) {
+          cnt++;
+          intSum += item.integrity;
+        }
+      }
+      job.attachedCount = cnt;
+      job.lastIntegrityPct = cnt > 0 ? Math.round((intSum / cnt) * 100) : 0;
+    }
+
+    const { originX, originZ, worldX, worldZ } = this.getCurrentWorldCoords();
+    const tx = job.stage === 'pickup' ? job.offer.fromX : job.offer.toX;
+    const tz = job.stage === 'pickup' ? job.offer.fromZ : job.offer.toZ;
+    const lx = tx - originX;
+    const lz = tz - originZ;
+    const groundY = this.world.sampleHeight(lx, lz);
+
+    this.jobBeaconGroup.visible = true;
+    this.jobBeaconGroup.position.set(lx, groundY + 0.25, lz);
+    const colHex = job.stage === 'pickup' ? 0xf59e0b : 0x10b981;
+    this.jobBeaconMat.color.setHex(colHex);
+    this.jobBeaconBeamMat.color.setHex(colHex);
+    const pulse = 1 + Math.sin(this.totalTimeSec * 4.2) * 0.08;
+    this.jobBeaconRing.scale.set(pulse, 1, pulse);
+    this.jobBeaconBeamMat.opacity = 0.14 + 0.08 * Math.sin(this.totalTimeSec * 3.0);
+
+    // Автоматическая погрузка/выгрузка при снижении скорости внутри зоны
+    if (this.jobAutoCooldown <= 0 && Math.abs(this.physics.speedKmh) < 16) {
+      const dist = Math.hypot(tx - worldX, tz - worldZ);
+      const rad = this.getJobTargetRadius(job.offer, job.stage);
+      if (dist <= rad) {
+        this.interactActiveJob();
+      }
+    }
   }
 
   public teleportToLocation(id: LocationId): void {
@@ -1385,6 +2166,40 @@ export class TaigaGameEngine {
             biomeLabel: 'Тайга (полигон)',
             nearestCity: 'Лесопилка',
           }),
+      economy: (() => {
+        const activeId = this.save.activeVehicle;
+        const vState = this.save.vehicles[activeId];
+        const spec = VEHICLE_SPECS[activeId];
+        const lvl = calcVehicleLevel(vState.xp);
+        let ownedCount = 0;
+        for (const id of VEHICLE_ORDER) {
+          if (this.save.vehicles[id].owned) ownedCount += 1;
+        }
+        return {
+          schemaVersion: this.save.schemaVersion,
+          saveBytes: getStorageUsageBytes(),
+          moneyRub: this.save.economy.moneyRub,
+          totalEarnedRub: this.save.economy.totalEarnedRub,
+          totalSpentRub: this.save.economy.totalSpentRub,
+          completedJobs: this.save.economy.completedJobs,
+          tutorialStage: this.save.economy.tutorialStage,
+          giftedBikeReceived: this.save.economy.giftedBikeReceived,
+          activeVehicleOwned: vState.owned,
+          activeVehicleXp: vState.xp,
+          activeVehicleLevel: lvl.level,
+          activeVehicleXpInLevel: lvl.xpInLevel,
+          activeVehicleXpForNext: lvl.xpForNext,
+          activeVehicleFuelL: vState.fuelL,
+          activeVehicleFuelCapL: spec.fuelCapacityL,
+          activeVehicleOdometerKm: vState.odometerKm,
+          activeVehicleWear: { ...vState.wear },
+          activeVehicleLivery: vState.livery,
+          ownedVehiclesCount: ownedCount,
+          propertiesCount: this.save.economy.ownedProperties.length,
+          businessesCount: this.save.economy.ownedBusinesses.length,
+          employeesCount: this.save.economy.employees.length,
+        };
+      })(),
       mp: (() => {
         const m = this.mpClient.getMetrics();
         return {
@@ -1406,6 +2221,93 @@ export class TaigaGameEngine {
         };
       })(),
     };
+  }
+
+  // --- Economy / Save v3 Debug & Backup Helpers (Step 16) ---
+  public debugAddMoney(deltaRub: number): void {
+    const delta = Math.round(deltaRub);
+    if (!Number.isFinite(delta) || delta === 0) return;
+    const eco = this.save.economy;
+    eco.moneyRub = Math.max(0, Math.min(MAX_SAFE_MONEY_RUB, eco.moneyRub + delta));
+    if (delta > 0) {
+      eco.totalEarnedRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalEarnedRub + delta);
+    } else {
+      eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + Math.abs(delta));
+    }
+    this.showToast(`Баланс: ${eco.moneyRub.toLocaleString('ru-RU')} ₽`, 'info');
+    this.persistAndNotify();
+  }
+
+  public debugAddVehicleXp(deltaXp: number): void {
+    const delta = Math.round(deltaXp);
+    if (!Number.isFinite(delta) || delta === 0) return;
+    const vState = this.save.vehicles[this.save.activeVehicle];
+    const prevLvl = calcVehicleLevel(vState.xp).level;
+    vState.xp = Math.max(0, Math.min(MAX_SAFE_XP, vState.xp + delta));
+    const nextLvl = calcVehicleLevel(vState.xp).level;
+    if (nextLvl > prevLvl) {
+      this.showToast(
+        `${VEHICLE_SPECS[this.save.activeVehicle].name}: новый уровень ${nextLvl}`,
+        'good'
+      );
+    } else {
+      this.showToast(`XP машины: ${vState.xp.toLocaleString('ru-RU')}`, 'info');
+    }
+    this.persistAndNotify();
+  }
+
+  public debugResetEconomy(): void {
+    this.save.economy = {
+      moneyRub: STARTING_MONEY_RUB,
+      totalEarnedRub: 0,
+      totalSpentRub: 0,
+      completedJobs: 0,
+      tutorialStage: 'welcome',
+      giftedBikeReceived: false,
+      character: {
+        ...DEFAULT_CHARACTER,
+        ownedClothingIds: [...DEFAULT_CHARACTER.ownedClothingIds],
+      },
+      ownedProperties: [],
+      ownedBusinesses: [],
+      employees: [],
+    };
+    for (const id of VEHICLE_ORDER) {
+      const v = this.save.vehicles[id];
+      v.xp = 0;
+      v.odometerKm = 0;
+      v.fuelL = VEHICLE_SPECS[id].fuelCapacityL;
+      v.wear = { engine: 1, suspension: 1, brakes: 1, tires: 1 };
+      v.livery = 'stock';
+      v.rareParts = [];
+      v.owned = id === 'zhiguli';
+    }
+    this.showToast(`Экономика сброшена (${STARTING_MONEY_RUB} ₽)`, 'warn');
+    this.persistAndNotify();
+  }
+
+  public exportSave(): string {
+    return exportSaveJson(this.save);
+  }
+
+  public importSave(rawJson: string): { ok: true } | { ok: false; error: string } {
+    const recPreset = recommendInitialPreset(this.isSoftwareGl, this.gpuName);
+    const res = importSaveJson(rawJson, recPreset);
+    if (!res.ok) return res;
+    const prevWorldMode = this.save.worldMode;
+    this.save = res.state;
+    this.physics.loadVehicle(this.save.activeVehicle, this.save.vehicles[this.save.activeVehicle], true);
+    this.physics.setTrailerAttached(this.save.trailerAttached);
+    this.rebuildCarRig();
+    this.applyGraphicsSettings(this.save.graphics);
+    this.audio.setSettings(this.save.audio);
+    if (this.save.worldMode !== prevWorldMode) {
+      this.setWorldMode(this.save.worldMode);
+    }
+    this.showToast('Сохранение импортировано', 'good');
+    this.persistAndNotify();
+    this.syncMpProfile();
+    return { ok: true };
   }
 
   // --- Free Sandbox Garage & Tuning (Everything is FREE!) ---
@@ -1547,26 +2449,43 @@ export class TaigaGameEngine {
   }
 
   private syncCargoVisuals(): void {
-    // Clear old rack cargo meshes
+    // Очищаем старые меши груза с машины, прицепа и земли
     for (const [, m] of this.rackMeshes) {
       this.carRig.cargoRackGroup.remove(m);
     }
     this.rackMeshes.clear();
 
-    const rackY = this.carRig.rackTopY;
-    const rackZ = this.carRig.rackCenterZ;
+    for (const [, m] of this.trailerMeshes) {
+      this.trailerRig.cargoDeckGroup.remove(m);
+    }
+    this.trailerMeshes.clear();
 
+    const hasRoofbox = this.physics.owned.upgrades.roofbox;
     for (const item of this.physics.rackCargo) {
       if (!item.attached) continue;
+      const mount = getCargoZoneLocalOffset(
+        this.physics.spec,
+        item.zone,
+        item.slotIndex,
+        hasRoofbox
+      );
+      // Закрытый багажник седана или аэробокс скрывают меш внутри (не торчит сквозь кузов)
+      if (!mount.visible) continue;
       const m = createCargoObject(item.kind, this.save.graphics.materialTier, this.textures);
-      const col = item.slotIndex % 2 === 0 ? -0.32 : 0.32;
-      const row = Math.floor(item.slotIndex / 2) - 0.5;
-      m.position.set(col, rackY + 0.16, rackZ + row * 0.52);
-      this.carRig.cargoRackGroup.add(m);
-      this.rackMeshes.set(item.id, m);
+      const scale = getCargoMeshScaleForZone(item.zone, hasRoofbox);
+      m.scale.setScalar(scale);
+      if (item.zone === 'trailer') {
+        m.position.set(mount.x, this.trailerRig.deckTopY + 0.18, mount.z);
+        this.trailerRig.cargoDeckGroup.add(m);
+        this.trailerMeshes.set(item.id, m);
+      } else {
+        m.position.set(mount.x, mount.y, mount.z);
+        this.carRig.cargoRackGroup.add(m);
+        this.rackMeshes.set(item.id, m);
+      }
     }
 
-    // Clear and rebuild dropped world crates
+    // Выпавшие грузы на земле
     for (const [, m] of this.droppedMeshes) {
       this.scene.remove(m);
     }
@@ -1581,7 +2500,10 @@ export class TaigaGameEngine {
   }
 
   private persistAndNotify(): void {
-    persistSaveState(this.save);
+    const ok = persistSaveState(this.save);
+    if (!ok) {
+      this.showToast('Ошибка записи сохранения в браузер', 'bad');
+    }
     this.callbacks.onSaveUpdate({ ...this.save });
     this.emitHud();
   }
@@ -1650,6 +2572,12 @@ export class TaigaGameEngine {
     else if (e.code === 'KeyY') this.toggleTrailer();
     else if (e.code === 'KeyB') {
       this.setPhase('base');
+    } else if (e.code === 'KeyK') {
+      if (this.findNearGasStation()) {
+        this.refuelVehicle();
+      }
+    } else if (e.code === 'KeyP') {
+      this.triggerAction('pickup');
     } else if (e.code === 'KeyM') {
       this.toggleMute();
     }
@@ -1988,6 +2916,16 @@ export class TaigaGameEngine {
               if (nowPerf - lastCol >= MP_COLLISION_COOLDOWN_MS) {
                 this.localPairCooldowns.set(otherId, nowPerf);
                 this.mpClient.recordLocalCollision();
+                this.mpForceSend = true;
+                if (col.impactSpeed > 0.2 || col.penetration > 0.04) {
+                  this.mpClient.sendCollisionReport(
+                    otherId,
+                    col.nx,
+                    col.nz,
+                    col.impactSpeed,
+                    col.penetration
+                  );
+                }
                 this.physics.applyExternalImpulse(
                   col.dvAx,
                   col.dvAz,
@@ -2025,6 +2963,7 @@ export class TaigaGameEngine {
       } else if (!this.physics.isFlipped && this.wasFlippedToast) {
         this.wasFlippedToast = false;
       }
+      this.tickActiveJob(dt);
     } else if (this.phase === 'title') {
       // Gentle idling engine on title screen
       this.physics.rpm = this.physics.spec.idleRpm + Math.sin(this.totalTimeSec * 2.2) * 28;
@@ -2141,6 +3080,10 @@ export class TaigaGameEngine {
         : 0;
     if (this.mpClient.isConnected()) {
       const isMoving = Math.abs(this.physics.speedKmh) > 0.6 || throttle > 0.05 || brake > 0.05;
+      const mpCargo = this.physics.getCargoStats();
+      const mpCargoKindIdx = mpCargo.primaryKind
+        ? Math.max(0, CARGO_KIND_ORDER.indexOf(mpCargo.primaryKind))
+        : 0;
       this.mpClient.maybeSendState(
         {
           x: this.physics.pos.x + mpOx,
@@ -2176,10 +3119,14 @@ export class TaigaGameEngine {
             this.physics.wheels[2].springLength,
             this.physics.wheels[3].springLength,
           ],
+          cargoCount: mpCargo.attachedCount,
+          cargoKindIdx: mpCargoKindIdx,
           t: Date.now(),
         },
-        isMoving
+        isMoving,
+        this.mpForceSend
       );
+      this.mpForceSend = false;
       this.remoteCars.update(
         this.mpClient.getRemotes(),
         mpOx,
@@ -2434,6 +3381,13 @@ export class TaigaGameEngine {
       this.hudEmitTimer = 0;
       this.emitHud();
     }
+    if (this.phase === 'playing') {
+      this.saveSyncTimer += dt;
+      if (this.saveSyncTimer >= 3.0) {
+        this.saveSyncTimer = 0;
+        persistSaveState(this.save);
+      }
+    }
 
     this.scheduleNextFrame();
   };
@@ -2578,7 +3532,8 @@ export class TaigaGameEngine {
     while (relAngle > Math.PI) relAngle -= Math.PI * 2;
     while (relAngle < -Math.PI) relAngle += Math.PI * 2;
 
-    const attached = this.physics.rackCargo.filter((c) => c.attached).length;
+    const cargoStats = this.physics.getCargoStats();
+    const nearestDrop = this.physics.getNearestDroppedCargo();
 
     const isCorridor = this.corridorWorld && this.world === this.corridorWorld;
     const worldX = isCorridor
@@ -2607,13 +3562,18 @@ export class TaigaGameEngine {
       nearestLabel = `${nearestLoc.shortName} · ${Math.round(nearestDist)} м`;
     }
 
+    // Общие горизонтальные оси камеры для компаса (игроки в сети + точка заказа)
+    this.camera.getWorldDirection(this._v3);
+    const camLenXZ = Math.hypot(this._v3.x, this._v3.z);
+    const camFwdX = camLenXZ > 1e-4 ? this._v3.x / camLenXZ : Math.sin(heading);
+    const camFwdZ = camLenXZ > 1e-4 ? this._v3.z / camLenXZ : Math.cos(heading);
+    const camRightX = -camFwdZ;
+    const camRightZ = camFwdX;
+
     let mpRadarPeers: MpRadarPeer[] | undefined;
     if (this.mpClient.isConnected()) {
       const remotes = this.mpClient.getRemotes();
       if (remotes.size > 0) {
-        // Базис горизонтальной проекции машины: forward = (sin(h), cos(h)), right = forward × up = (-cos(h), sin(h))
-        const sinH = Math.sin(heading);
-        const cosH = Math.cos(heading);
         mpRadarPeers = [];
         for (const [id, remote] of remotes.entries()) {
           const pose = this.remoteCars.getRenderPose(id) ?? remote.latest;
@@ -2621,8 +3581,8 @@ export class TaigaGameEngine {
           const pdx = pose.x - worldX;
           const pdz = pose.z - worldZ;
           const pDist = Math.hypot(pdx, pdz);
-          const dotFwd = pdx * sinH + pdz * cosH;
-          const dotRight = -pdx * cosH + pdz * sinH;
+          const dotFwd = pdx * camFwdX + pdz * camFwdZ;
+          const dotRight = pdx * camRightX + pdz * camRightZ;
           mpRadarPeers.push({
             id,
             name: remote.profile.name,
@@ -2633,6 +3593,36 @@ export class TaigaGameEngine {
         }
         mpRadarPeers.sort((a, b) => a.distM - b.distM);
       }
+    }
+
+    let activeJobSnap: HudActiveJobSnapshot | null = null;
+    if (this.activeJob) {
+      const j = this.activeJob;
+      const tx = j.stage === 'pickup' ? j.offer.fromX : j.offer.toX;
+      const tz = j.stage === 'pickup' ? j.offer.fromZ : j.offer.toZ;
+      const tName = j.stage === 'pickup' ? j.offer.fromName : j.offer.toName;
+      const jdx = tx - worldX;
+      const jdz = tz - worldZ;
+      const jDist = Math.hypot(jdx, jdz);
+      const jDotFwd = jdx * camFwdX + jdz * camFwdZ;
+      const jDotRight = jdx * camRightX + jdz * camRightZ;
+      const rad = this.getJobTargetRadius(j.offer, j.stage);
+      activeJobSnap = {
+        id: j.offer.id,
+        title: j.offer.title,
+        stage: j.stage,
+        targetName: tName,
+        targetDistM: Math.round(jDist),
+        targetScreenAngleRad: Math.atan2(jDotRight, jDotFwd),
+        cargoCount: j.stage === 'pickup' ? j.offer.cargoItems.length : j.attachedCount,
+        expectedCargoCount: j.offer.cargoItems.length,
+        integrityPct: j.lastIntegrityPct,
+        elapsedSec: Math.round(j.elapsedSec),
+        parTimeSec: j.offer.parTimeSec,
+        potentialPayRub: j.offer.basePayRub + j.offer.speedBonusRub + j.offer.integrityBonusRub,
+        nearTarget: jDist <= rad,
+        actionLabel: j.stage === 'pickup' ? 'Погрузить заказ' : 'Сдать заказ',
+      };
     }
 
     const snap: HudSnapshot = {
@@ -2696,13 +3686,34 @@ export class TaigaGameEngine {
       isSoftwareGl: this.isSoftwareGl,
       gpuName: this.gpuName,
       toast: this.toast ? { text: this.toast.text, tone: this.toast.tone } : null,
-      cargoSlotsOnRack: attached,
+      cargoSlotsOnRack: cargoStats.attachedCount,
       cargoSlotsTotal: this.physics.rackCargo.length,
+      cargoMassKg: Math.round(cargoStats.totalMassKg),
+      cargoMaxPayloadKg: cargoStats.maxPayloadKg,
+      cargoOverloadRatio: Math.round(cargoStats.overloadRatio * 100) / 100,
+      cargoIntegrityPct: Math.round(cargoStats.avgIntegrity01 * 100),
+      droppedCargoCount: cargoStats.droppedCount,
+      nearestDroppedCargoDistM: nearestDrop ? Math.round(nearestDrop.distance * 10) / 10 : null,
+      nearestDroppedCargoLabel: nearestDrop ? CARGO_TEMPLATES[nearestDrop.kind].label : null,
       worldMode: this.world.mode,
       worldX,
       worldZ,
       biomeLabel,
       mpRadarPeers,
+      moneyRub: this.save.economy.moneyRub,
+      fuelL: owned.fuelL,
+      fuelCapL: this.physics.getFuelCapacityL(),
+      wear: { ...owned.wear },
+      isBrokenDown: this.physics.isBrokenDown,
+      breakdownReason: this.physics.breakdownReason,
+      nearGasStationName: this.findNearGasStation(),
+      nearGarageName: this.findNearGarage(),
+      refuelFullCostRub: calcRefuelCostRub(
+        Math.max(0, this.physics.getFuelCapacityL() - owned.fuelL),
+        this.physics.spec.isDiesel
+      ),
+      odometerKm: owned.odometerKm,
+      activeJob: activeJobSnap,
     };
     this.callbacks.onHudUpdate(snap);
   }
@@ -2753,6 +3764,10 @@ export class TaigaGameEngine {
     this.composer?.dispose();
     this.winchLine.geometry.dispose();
     (this.winchLine.material as THREE.Material).dispose();
+    this.jobBeaconRing.geometry.dispose();
+    this.jobBeaconBeam.geometry.dispose();
+    this.jobBeaconMat.dispose();
+    this.jobBeaconBeamMat.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.mountEl) {
       this.mountEl.removeChild(this.renderer.domElement);

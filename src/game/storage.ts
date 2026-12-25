@@ -1,8 +1,340 @@
-import { BETA_ONLY_ZHIGULI, createDefaultSave, DEFAULT_TUNING, GRAPHICS_PRESETS } from './constants';
-import type { GraphicsPresetId, SaveState, VehicleId, VehicleTuning } from './types';
+import {
+  BETA_ONLY_ZHIGULI,
+  createDefaultSave,
+  DEFAULT_CHARACTER,
+  DEFAULT_TUNING,
+  DEFAULT_VEHICLE_WEAR,
+  GRAPHICS_PRESETS,
+  MAX_SAFE_MONEY_RUB,
+  MAX_SAFE_XP,
+  SAVE_SCHEMA_VERSION,
+  STARTING_MONEY_RUB,
+  VEHICLE_SPECS,
+} from './constants';
+import type {
+  CharacterHatKind,
+  EconomyState,
+  EmployeeRole,
+  GraphicsPresetId,
+  HiredEmployeeEntry,
+  OwnedBusinessEntry,
+  OwnedPropertyEntry,
+  SaveState,
+  TutorialStageId,
+  VehicleId,
+  VehicleLiveryId,
+  VehicleTuning,
+  VehicleWearState,
+} from './types';
 import { DEFAULT_WORLD_MODE } from './worldSchema';
 
-const STORAGE_KEY = 'taiga_drive_save_v2';
+const STORAGE_KEY = 'taiga_drive_save_v3';
+const LEGACY_KEYS = ['taiga_drive_save_v2', 'taiga_drive_save_v1'] as const;
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function clampNum(v: unknown, min: number, max: number, fallbackVal: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallbackVal;
+}
+
+function clampInt(v: unknown, min: number, max: number, fallbackVal: number): number {
+  return typeof v === 'number' && Number.isFinite(v)
+    ? Math.max(min, Math.min(max, Math.round(v)))
+    : fallbackVal;
+}
+
+function sanitizeId(v: unknown, maxLen = 48): string | null {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  if (!trimmed || trimmed.length > maxLen) return null;
+  return trimmed;
+}
+
+function sanitizeLabel(v: unknown, fallback: string, maxLen = 32): string {
+  if (typeof v !== 'string') return fallback;
+  const cleaned = v.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, maxLen);
+  return cleaned || fallback;
+}
+
+function sanitizeColor(v: unknown, fallback: string): string {
+  return typeof v === 'string' && HEX_COLOR_RE.test(v) ? v : fallback;
+}
+
+function sanitizeStringList(v: unknown, maxItems = 128, maxLen = 48): string[] {
+  if (!Array.isArray(v)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of v) {
+    const id = sanitizeId(item, maxLen);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function sanitizeLivery(v: unknown): VehicleLiveryId {
+  return v === 'taxi' || v === 'delivery' || v === 'service' ? v : 'stock';
+}
+
+function sanitizeWear(src: unknown): VehicleWearState {
+  const obj = src && typeof src === 'object' ? (src as Partial<VehicleWearState>) : undefined;
+  return {
+    engine: clampNum(obj?.engine, 0, 1, DEFAULT_VEHICLE_WEAR.engine),
+    suspension: clampNum(obj?.suspension, 0, 1, DEFAULT_VEHICLE_WEAR.suspension),
+    brakes: clampNum(obj?.brakes, 0, 1, DEFAULT_VEHICLE_WEAR.brakes),
+    tires: clampNum(obj?.tires, 0, 1, DEFAULT_VEHICLE_WEAR.tires),
+  };
+}
+
+function sanitizeTutorialStage(v: unknown): TutorialStageId {
+  return v === 'receive_bike' ||
+    v === 'take_first_job' ||
+    v === 'deliver_first_job' ||
+    v === 'completed'
+    ? v
+    : 'welcome';
+}
+
+function sanitizeHatKind(v: unknown): CharacterHatKind {
+  return v === 'none' || v === 'cap' || v === 'ushanka' ? v : 'beanie';
+}
+
+function sanitizeEmployeeRole(v: unknown): EmployeeRole {
+  return v === 'driver' || v === 'mechanic' ? v : 'courier';
+}
+
+function sanitizeProperties(src: unknown): OwnedPropertyEntry[] {
+  if (!Array.isArray(src)) return [];
+  const seen = new Set<string>();
+  const out: OwnedPropertyEntry[] = [];
+  for (const entry of src) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Partial<OwnedPropertyEntry>;
+    const id = sanitizeId(obj.id, 64);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      purchasedAt: clampInt(obj.purchasedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function sanitizeBusinesses(src: unknown): OwnedBusinessEntry[] {
+  if (!Array.isArray(src)) return [];
+  const seen = new Set<string>();
+  const out: OwnedBusinessEntry[] = [];
+  for (const entry of src) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Partial<OwnedBusinessEntry>;
+    const id = sanitizeId(obj.id, 64);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      purchasedAt: clampInt(obj.purchasedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+      level: clampInt(obj.level, 1, 10, 1),
+      staffCount: clampInt(obj.staffCount, 0, 50, 0),
+      lastCollectedAt: clampInt(obj.lastCollectedAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function sanitizeEmployees(src: unknown): HiredEmployeeEntry[] {
+  if (!Array.isArray(src)) return [];
+  const seen = new Set<string>();
+  const out: HiredEmployeeEntry[] = [];
+  for (const entry of src) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Partial<HiredEmployeeEntry>;
+    const id = sanitizeId(obj.id, 64);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name: sanitizeLabel(obj.name, 'Сотрудник', 32),
+      role: sanitizeEmployeeRole(obj.role),
+      businessId: sanitizeId(obj.businessId, 64),
+      wagePerHour: clampInt(obj.wagePerHour, 0, 1_000_000, 250),
+      hiredAt: clampInt(obj.hiredAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function sanitizeEconomy(src: unknown, fallback: EconomyState): EconomyState {
+  if (!src || typeof src !== 'object') return fallback;
+  const obj = src as Partial<EconomyState>;
+  const charSrc =
+    obj.character && typeof obj.character === 'object' ? obj.character : undefined;
+  const ownedClothing = sanitizeStringList(charSrc?.ownedClothingIds, 256, 48);
+  return {
+    moneyRub: clampInt(obj.moneyRub, 0, MAX_SAFE_MONEY_RUB, STARTING_MONEY_RUB),
+    totalEarnedRub: clampInt(obj.totalEarnedRub, 0, MAX_SAFE_MONEY_RUB * 10, 0),
+    totalSpentRub: clampInt(obj.totalSpentRub, 0, MAX_SAFE_MONEY_RUB * 10, 0),
+    completedJobs: clampInt(obj.completedJobs, 0, 1_000_000, 0),
+    tutorialStage: sanitizeTutorialStage(obj.tutorialStage),
+    giftedBikeReceived: obj.giftedBikeReceived === true,
+    character: {
+      name: sanitizeLabel(charSrc?.name, DEFAULT_CHARACTER.name, 24),
+      jacketColor: sanitizeColor(charSrc?.jacketColor, DEFAULT_CHARACTER.jacketColor),
+      pantsColor: sanitizeColor(charSrc?.pantsColor, DEFAULT_CHARACTER.pantsColor),
+      hatKind: sanitizeHatKind(charSrc?.hatKind),
+      ownedClothingIds:
+        ownedClothing.length > 0
+          ? ownedClothing
+          : [...DEFAULT_CHARACTER.ownedClothingIds],
+    },
+    ownedProperties: sanitizeProperties(obj.ownedProperties),
+    ownedBusinesses: sanitizeBusinesses(obj.ownedBusinesses),
+    employees: sanitizeEmployees(obj.employees),
+  };
+}
+
+export function sanitizeSaveObject(
+  input: unknown,
+  initialPreset: Exclude<GraphicsPresetId, 'custom'>
+): SaveState {
+  const fallback = createDefaultSave(initialPreset);
+  if (!input || typeof input !== 'object') return fallback;
+  const parsed = input as Partial<SaveState>;
+
+  const mergeTuning = (src?: Partial<VehicleTuning>): VehicleTuning => ({
+    engineStage:
+      src?.engineStage === 'carb' ||
+      src?.engineStage === 'injector' ||
+      src?.engineStage === 'turbo_sport'
+        ? src.engineStage
+        : 'stock',
+    tireCompound:
+      src?.tireCompound === 'summer' ||
+      src?.tireCompound === 'winter_studs' ||
+      src?.tireCompound === 'semislick'
+        ? src.tireCompound
+        : 'all_season',
+    diffMode:
+      src?.diffMode === 'lsd' || src?.diffMode === 'welded'
+        ? src.diffMode
+        : 'open',
+    rideHeightCm: clampNum(src?.rideHeightCm, -7, 8, DEFAULT_TUNING.rideHeightCm),
+    springRateMult: clampNum(src?.springRateMult, 0.7, 1.6, DEFAULT_TUNING.springRateMult),
+    frontCamberDeg: clampNum(src?.frontCamberDeg, -8, 0, DEFAULT_TUNING.frontCamberDeg),
+    rearCamberDeg: clampNum(src?.rearCamberDeg, -5, 0, DEFAULT_TUNING.rearCamberDeg),
+    steeringLockDeg: clampNum(src?.steeringLockDeg, 32, 50, DEFAULT_TUNING.steeringLockDeg),
+    brakeBiasFront: clampNum(src?.brakeBiasFront, 0.5, 0.78, DEFAULT_TUNING.brakeBiasFront),
+    finalDriveMult: clampNum(src?.finalDriveMult, 0.85, 1.2, DEFAULT_TUNING.finalDriveMult),
+  });
+
+  const mergeVehicle = (id: VehicleId) => {
+    const def = fallback.vehicles[id];
+    const src = parsed.vehicles?.[id];
+    if (!src || typeof src !== 'object') return def;
+    const fuelCap = VEHICLE_SPECS[id].fuelCapacityL * 1.4; // запас под доп. бак
+    return {
+      color: typeof src.color === 'string' && HEX_COLOR_RE.test(src.color) ? src.color : def.color,
+      upgrades: { ...def.upgrades, ...(src.upgrades ?? {}) },
+      snowCoat: clampNum(src.snowCoat, 0, 1, def.snowCoat),
+      tuning: mergeTuning(src.tuning),
+      owned: typeof src.owned === 'boolean' ? src.owned : def.owned,
+      xp: clampInt(src.xp, 0, MAX_SAFE_XP, def.xp),
+      odometerKm: clampNum(src.odometerKm, 0, 10_000_000, def.odometerKm),
+      fuelL: clampNum(src.fuelL, 0, fuelCap, def.fuelL),
+      wear: sanitizeWear(src.wear),
+      livery: sanitizeLivery(src.livery),
+      rareParts: sanitizeStringList(src.rareParts, 64, 48),
+    };
+  };
+
+  const gSrc = parsed.graphics;
+  const presetBase =
+    gSrc && gSrc.preset && gSrc.preset !== 'custom' && GRAPHICS_PRESETS[gSrc.preset]
+      ? GRAPHICS_PRESETS[gSrc.preset]
+      : fallback.graphics;
+
+  const validVehicle: VehicleId =
+    parsed.activeVehicle === 'niva' ||
+    parsed.activeVehicle === 'zhiguli' ||
+    parsed.activeVehicle === 'uaz469' ||
+    parsed.activeVehicle === 'buhanka' ||
+    parsed.activeVehicle === 'zil131' ||
+    parsed.activeVehicle === 'kamaz4310'
+      ? parsed.activeVehicle
+      : BETA_ONLY_ZHIGULI
+        ? 'zhiguli'
+        : 'niva';
+
+  return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    activeVehicle: validVehicle,
+    vehicles: {
+      niva: mergeVehicle('niva'),
+      zhiguli: mergeVehicle('zhiguli'),
+      uaz469: mergeVehicle('uaz469'),
+      buhanka: mergeVehicle('buhanka'),
+      zil131: mergeVehicle('zil131'),
+      kamaz4310: mergeVehicle('kamaz4310'),
+    },
+    economy: sanitizeEconomy(parsed.economy, fallback.economy),
+    graphics: {
+      ...presetBase,
+      ...(gSrc ?? {}),
+      drawDistance: clampInt(gSrc?.drawDistance, 150, 1200, presetBase.drawDistance),
+      fpsLimit:
+        typeof gSrc?.fpsLimit === 'number' && Number.isFinite(gSrc.fpsLimit)
+          ? gSrc.fpsLimit <= 0
+            ? 0
+            : Math.max(15, Math.min(240, Math.round(gSrc.fpsLimit)))
+          : 0,
+    },
+    physics: { ...fallback.physics, ...(parsed.physics ?? {}) },
+    audio: { ...fallback.audio, ...(parsed.audio ?? {}) },
+    hudMode:
+      parsed.hudMode === 'minimal' || parsed.hudMode === 'cockpit'
+        ? parsed.hudMode
+        : 'full',
+    mobileHud:
+      parsed.mobileHud === 'on' || parsed.mobileHud === 'off'
+        ? parsed.mobileHud
+        : 'auto',
+    timeOfDay:
+      parsed.timeOfDay === 'morning' ||
+      parsed.timeOfDay === 'day' ||
+      parsed.timeOfDay === 'sunset' ||
+      parsed.timeOfDay === 'blue_hour' ||
+      parsed.timeOfDay === 'aurora' ||
+      parsed.timeOfDay === 'night' ||
+      parsed.timeOfDay === 'overcast'
+        ? parsed.timeOfDay
+        : 'sunset',
+    weather:
+      parsed.weather === 'clear' ||
+      parsed.weather === 'snow' ||
+      parsed.weather === 'blizzard' ||
+      parsed.weather === 'fog' ||
+      parsed.weather === 'diamond_dust'
+        ? parsed.weather
+        : 'snow',
+    season:
+      parsed.season === 'thaw' || parsed.season === 'autumn'
+        ? parsed.season
+        : 'winter',
+    dynamicTime: parsed.dynamicTime === true,
+    dynamicWeather: parsed.dynamicWeather === true,
+    trailerAttached: parsed.trailerAttached === true,
+    worldMode:
+      parsed.worldMode === 'russia_corridor' || parsed.worldMode === 'polygon_taiga'
+        ? parsed.worldMode
+        : DEFAULT_WORLD_MODE,
+    mpShowRadarNames: parsed.mpShowRadarNames === true,
+  };
+}
 
 export function detectSoftwareWebGL(): { isSoftwareGl: boolean; gpuName: string } {
   try {
@@ -42,146 +374,86 @@ export function loadSaveState(
 ): SaveState {
   const fallback = createDefaultSave(initialPreset);
   try {
-    const raw =
-      window.localStorage.getItem(STORAGE_KEY) ||
-      window.localStorage.getItem('taiga_drive_save_v1');
+    let raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      for (const legacyKey of LEGACY_KEYS) {
+        const legacyRaw = window.localStorage.getItem(legacyKey);
+        if (legacyRaw) {
+          raw = legacyRaw;
+          break;
+        }
+      }
+    }
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<SaveState>;
-    if (!parsed || typeof parsed !== 'object') return fallback;
-
-    const clampNum = (v: unknown, min: number, max: number, fallbackVal: number) =>
-      typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallbackVal;
-
-    const mergeTuning = (src?: Partial<VehicleTuning>): VehicleTuning => ({
-      engineStage:
-        src?.engineStage === 'carb' ||
-        src?.engineStage === 'injector' ||
-        src?.engineStage === 'turbo_sport'
-          ? src.engineStage
-          : 'stock',
-      tireCompound:
-        src?.tireCompound === 'summer' ||
-        src?.tireCompound === 'winter_studs' ||
-        src?.tireCompound === 'semislick'
-          ? src.tireCompound
-          : 'all_season',
-      diffMode:
-        src?.diffMode === 'lsd' || src?.diffMode === 'welded'
-          ? src.diffMode
-          : 'open',
-      rideHeightCm: clampNum(src?.rideHeightCm, -7, 8, DEFAULT_TUNING.rideHeightCm),
-      springRateMult: clampNum(src?.springRateMult, 0.7, 1.6, DEFAULT_TUNING.springRateMult),
-      frontCamberDeg: clampNum(src?.frontCamberDeg, -8, 0, DEFAULT_TUNING.frontCamberDeg),
-      rearCamberDeg: clampNum(src?.rearCamberDeg, -5, 0, DEFAULT_TUNING.rearCamberDeg),
-      steeringLockDeg: clampNum(src?.steeringLockDeg, 32, 50, DEFAULT_TUNING.steeringLockDeg),
-      brakeBiasFront: clampNum(src?.brakeBiasFront, 0.5, 0.78, DEFAULT_TUNING.brakeBiasFront),
-      finalDriveMult: clampNum(src?.finalDriveMult, 0.85, 1.2, DEFAULT_TUNING.finalDriveMult),
-    });
-
-    const mergeVehicle = (id: VehicleId) => {
-      const def = fallback.vehicles[id];
-      const src = parsed.vehicles?.[id];
-      if (!src) return def;
-      return {
-        color: typeof src.color === 'string' ? src.color : def.color,
-        upgrades: { ...def.upgrades, ...(src.upgrades ?? {}) },
-        snowCoat: typeof src.snowCoat === 'number' ? Math.max(0, Math.min(1, src.snowCoat)) : def.snowCoat,
-        tuning: mergeTuning(src.tuning),
-      };
-    };
-
-    const gSrc = parsed.graphics;
-    const presetBase =
-      gSrc && gSrc.preset && gSrc.preset !== 'custom' && GRAPHICS_PRESETS[gSrc.preset]
-        ? GRAPHICS_PRESETS[gSrc.preset]
-        : fallback.graphics;
-
-    const validVehicle: VehicleId =
-      parsed.activeVehicle === 'niva' ||
-      parsed.activeVehicle === 'zhiguli' ||
-      parsed.activeVehicle === 'uaz469' ||
-      parsed.activeVehicle === 'buhanka' ||
-      parsed.activeVehicle === 'zil131' ||
-      parsed.activeVehicle === 'kamaz4310'
-        ? parsed.activeVehicle
-        : BETA_ONLY_ZHIGULI
-          ? 'zhiguli'
-          : 'niva';
-
-    return {
-      activeVehicle: validVehicle,
-      vehicles: {
-        niva: mergeVehicle('niva'),
-        zhiguli: mergeVehicle('zhiguli'),
-        uaz469: mergeVehicle('uaz469'),
-        buhanka: mergeVehicle('buhanka'),
-        zil131: mergeVehicle('zil131'),
-        kamaz4310: mergeVehicle('kamaz4310'),
-      },
-      graphics: {
-        ...presetBase,
-        ...(gSrc ?? {}),
-        drawDistance:
-          typeof gSrc?.drawDistance === 'number' && Number.isFinite(gSrc.drawDistance)
-            ? Math.max(150, Math.min(1200, Math.round(gSrc.drawDistance)))
-            : presetBase.drawDistance,
-        fpsLimit:
-          typeof gSrc?.fpsLimit === 'number' && Number.isFinite(gSrc.fpsLimit)
-            ? gSrc.fpsLimit <= 0
-              ? 0
-              : Math.max(15, Math.min(240, Math.round(gSrc.fpsLimit)))
-            : 0,
-      },
-      physics: { ...fallback.physics, ...(parsed.physics ?? {}) },
-      audio: { ...fallback.audio, ...(parsed.audio ?? {}) },
-      hudMode:
-        parsed.hudMode === 'minimal' || parsed.hudMode === 'cockpit'
-          ? parsed.hudMode
-          : 'full',
-      mobileHud:
-        parsed.mobileHud === 'on' || parsed.mobileHud === 'off'
-          ? parsed.mobileHud
-          : 'auto',
-      timeOfDay:
-        parsed.timeOfDay === 'morning' ||
-        parsed.timeOfDay === 'day' ||
-        parsed.timeOfDay === 'sunset' ||
-        parsed.timeOfDay === 'blue_hour' ||
-        parsed.timeOfDay === 'aurora' ||
-        parsed.timeOfDay === 'night' ||
-        parsed.timeOfDay === 'overcast'
-          ? parsed.timeOfDay
-          : 'sunset',
-      weather:
-        parsed.weather === 'clear' ||
-        parsed.weather === 'snow' ||
-        parsed.weather === 'blizzard' ||
-        parsed.weather === 'fog' ||
-        parsed.weather === 'diamond_dust'
-          ? parsed.weather
-          : 'snow',
-      season:
-        parsed.season === 'thaw' || parsed.season === 'autumn'
-          ? parsed.season
-          : 'winter',
-      dynamicTime: parsed.dynamicTime === true,
-      dynamicWeather: parsed.dynamicWeather === true,
-      trailerAttached: parsed.trailerAttached === true,
-      worldMode:
-        parsed.worldMode === 'russia_corridor' || parsed.worldMode === 'polygon_taiga'
-          ? parsed.worldMode
-          : DEFAULT_WORLD_MODE,
-      mpShowRadarNames: parsed.mpShowRadarNames === true,
-    };
+    const parsed: unknown = JSON.parse(raw);
+    const state = sanitizeSaveObject(parsed, initialPreset);
+    // Сразу фиксируем мигрированную схему v3, не удаляя старые ключи как страховку.
+    persistSaveState(state);
+    return state;
   } catch {
     return fallback;
   }
 }
 
-export function persistSaveState(state: SaveState): void {
+export function persistSaveState(state: SaveState): boolean {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const payload: SaveState = {
+      ...state,
+      schemaVersion: SAVE_SCHEMA_VERSION,
+    };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    return true;
   } catch {
-    // ignore quota / sandbox errors
+    return false;
   }
 }
+
+export function exportSaveJson(state: SaveState): string {
+  return JSON.stringify(
+    {
+      ...state,
+      schemaVersion: SAVE_SCHEMA_VERSION,
+    },
+    null,
+    2
+  );
+}
+
+export function importSaveJson(
+  rawJson: string,
+  initialPreset: Exclude<GraphicsPresetId, 'custom'>
+): { ok: true; state: SaveState } | { ok: false; error: string } {
+  const trimmed = rawJson.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Пустая строка JSON' };
+  }
+  if (trimmed.length > 512 * 1024) {
+    return { ok: false, error: 'Слишком большой файл (> 512 КБ)' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, error: 'Некорректный синтаксис JSON' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Ожидается объект сохранения' };
+  }
+  const state = sanitizeSaveObject(parsed, initialPreset);
+  const ok = persistSaveState(state);
+  if (!ok) {
+    return { ok: false, error: 'Не удалось записать в localStorage' };
+  }
+  return { ok: true, state };
+}
+
+export function getStorageUsageBytes(): number {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return 0;
+    return new Blob([raw]).size;
+  } catch {
+    return 0;
+  }
+}
+

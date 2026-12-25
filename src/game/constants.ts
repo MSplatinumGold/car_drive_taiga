@@ -1,5 +1,7 @@
 import type {
   CargoKind,
+  CargoMountZone,
+  CargoSize,
   CargoTemplate,
   DiffModeId,
   EngineStageId,
@@ -703,35 +705,311 @@ export const WORLD_LOCATIONS: WorldLocation[] = [
 ];
 
 export const CARGO_TEMPLATES: Record<CargoKind, CargoTemplate> = {
+  parcel: {
+    kind: 'parcel',
+    label: 'Картонная коробка',
+    massKg: 14,
+    fragility: 1.05,
+    size: 'small',
+    color: 0xc99b63,
+  },
   crate: {
     kind: 'crate',
     label: 'Ящик запчастей',
-    massKg: 42,
-    fragility: 1.0,
-    color: 0xa67c52,
+    massKg: 38,
+    fragility: 0.9,
+    size: 'medium',
+    color: 0xc4955e,
   },
   jerrycan: {
     kind: 'jerrycan',
     label: 'Канистра топлива',
-    massKg: 24,
-    fragility: 0.75,
-    color: 0x3f5e42,
+    massKg: 20,
+    fragility: 0.7,
+    size: 'small',
+    color: 0x4b704e,
   },
   barrel: {
     kind: 'barrel',
     label: 'Бочка смазки',
     massKg: 65,
-    fragility: 1.2,
-    color: 0x2c5c8a,
+    fragility: 1.1,
+    size: 'large',
+    color: 0x3a72a8,
   },
   generator: {
     kind: 'generator',
     label: 'Мини-генератор',
     massKg: 95,
-    fragility: 1.45,
-    color: 0xc24f27,
+    fragility: 1.4,
+    size: 'large',
+    color: 0xd45b2c,
   },
 };
+
+export const CARGO_ZONE_LABELS: Record<CargoMountZone, string> = {
+  cabin_seat: 'Сиденье',
+  trunk: 'Багажник',
+  roof: 'Крыша',
+  bed: 'Кузов',
+  trailer: 'Прицеп',
+};
+
+export const CARGO_KIND_ORDER: readonly CargoKind[] = [
+  'parcel',
+  'jerrycan',
+  'crate',
+  'barrel',
+  'generator',
+];
+
+export const CARGO_SIZE_RANK: Record<CargoSize, number> = {
+  small: 1,
+  medium: 2,
+  large: 3,
+};
+
+export interface CargoZoneLimit {
+  maxSlots: number;
+  maxWeightKg: number;
+  maxSize: CargoSize;
+  /** Скрывать ли меш, если груз лежит внутри закрытого багажника седана */
+  enclosed?: boolean;
+}
+
+export interface VehicleCargoLimits {
+  /** Номинальная грузоподъёмность машины (при превышении ускоряется износ шин и подвески) */
+  maxPayloadKg: number;
+  /** Жёсткий предел перегруза (нельзя загрузить больше этой доли от maxPayloadKg) */
+  hardOverloadMult: number;
+  zones: Partial<Record<CargoMountZone, CargoZoneLimit>>;
+}
+
+export const TRAILER_CARGO_LIMIT: CargoZoneLimit = {
+  maxSlots: 6,
+  maxWeightKg: 750,
+  maxSize: 'large',
+};
+
+export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
+  zhiguli: {
+    maxPayloadKg: 260,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 90, maxSize: 'medium' },
+      trunk: { maxSlots: 3, maxWeightKg: 140, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 55, maxSize: 'medium' },
+    },
+  },
+  niva: {
+    maxPayloadKg: 300,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 90, maxSize: 'medium' },
+      trunk: { maxSlots: 3, maxWeightKg: 150, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 60, maxSize: 'medium' },
+    },
+  },
+  uaz469: {
+    maxPayloadKg: 520,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 110, maxSize: 'medium' },
+      trunk: { maxSlots: 4, maxWeightKg: 280, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 3, maxWeightKg: 85, maxSize: 'medium' },
+    },
+  },
+  buhanka: {
+    maxPayloadKg: 820,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 120, maxSize: 'medium' },
+      trunk: { maxSlots: 6, maxWeightKg: 620, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 4, maxWeightKg: 110, maxSize: 'medium' },
+    },
+  },
+  zil131: {
+    maxPayloadKg: 3400,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 60, maxSize: 'medium' },
+      bed: { maxSlots: 9, maxWeightKg: 3300, maxSize: 'large' },
+    },
+  },
+  kamaz4310: {
+    maxPayloadKg: 5800,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+      bed: { maxSlots: 12, maxWeightKg: 5700, maxSize: 'large' },
+    },
+  },
+};
+
+export function getZoneLimit(
+  vehicleId: VehicleId,
+  zone: CargoMountZone
+): CargoZoneLimit | null {
+  if (zone === 'trailer') return TRAILER_CARGO_LIMIT;
+  return VEHICLE_CARGO_LIMITS[vehicleId].zones[zone] ?? null;
+}
+
+export function getCargoMeshScaleForZone(
+  zone: CargoMountZone,
+  hasRoofbox = false
+): number {
+  if (zone === 'trailer') return 1.08;
+  if (zone === 'bed') return 1.15;
+  if (zone === 'cabin_seat') return 0.74;
+  if (zone === 'roof') return hasRoofbox ? 0.72 : 0.84;
+  return 0.78;
+}
+
+export interface CargoMountOffset {
+  x: number;
+  y: number;
+  z: number;
+  /** Множитель подъёма ЦТ и инерции крена */
+  cgFactor: number;
+  /** Прочность фиксации: >1 — держит лучше (салон/багажник), <1 — слетает быстрее (крыша) */
+  latchMult: number;
+  /** Коэффициент защиты от ударов по целостности (меньше = целее при аварии) */
+  damageMult: number;
+  /** Виден ли меш снаружи (закрытый багажник седана / бокс на крыше — false) */
+  visible: boolean;
+}
+
+export function getDefaultCargoZonesForVehicle(
+  vehicleId: VehicleId,
+  trailerAttached: boolean
+): CargoMountZone[] {
+  const isTruck = vehicleId === 'zil131' || vehicleId === 'kamaz4310';
+  const base: CargoMountZone[] = isTruck
+    ? ['bed', 'cabin_seat']
+    // Сначала видимые места (салон и крыша), закрытый багажник — для переполнения.
+    : ['cabin_seat', 'roof', 'trunk'];
+  if (trailerAttached) base.push('trailer');
+  return base;
+}
+
+export function getCargoZoneLocalOffset(
+  spec: VehicleSpec,
+  zone: CargoMountZone,
+  slotIndex: number,
+  hasRoofbox = false
+): CargoMountOffset {
+  const isKamaz = spec.id === 'kamaz4310';
+  const isZil = spec.id === 'zil131';
+  const isTruck = isKamaz || isZil;
+  const isBuhanka = spec.id === 'buhanka';
+  const isNiva = spec.id === 'niva';
+  const isUaz = spec.id === 'uaz469';
+
+  // Точные базовые координаты из carBuilder.ts (lines 265-273, 622-641, 1074-1095).
+  const floorY = isKamaz ? 0.14 : isZil ? 0.1 : 0.04;
+  const roofY = isKamaz ? 2.34 : isZil ? 1.98 : isBuhanka ? 1.72 : isUaz ? 1.56 : isNiva ? 1.38 : 1.18;
+  const roofFrontZ = isKamaz ? 2.86 : isZil ? 1.36 : isBuhanka ? 1.74 : isUaz ? 0.44 : isNiva ? 0.24 : 0.24;
+  const roofRearZ = isKamaz ? 1.24 : isZil ? 0.16 : isBuhanka ? -1.96 : isUaz ? -1.78 : isNiva ? -1.56 : -0.96;
+  const roofMidZ = (roofFrontZ + roofRearZ) * 0.5;
+  const seatBaseZ = isKamaz ? 1.98 : isZil ? 0.56 : isBuhanka ? 1.18 : -0.08;
+  const rackSurfaceY = roofY + 0.095; // верх поперечин багажника
+
+  const limit = getZoneLimit(spec.id, zone);
+  const clampedSlot = limit
+    ? Math.max(0, Math.min(limit.maxSlots - 1, slotIndex))
+    : Math.max(0, slotIndex);
+
+  if (zone === 'cabin_seat') {
+    // Слот 0 — подушка правого пассажирского сиденья (-X), слот 1 — задний диван ближе к правому окну.
+    const cushTopY = floorY + (isTruck ? 0.42 : 0.26);
+    if (clampedSlot === 0 || isTruck) {
+      const driverX = isTruck ? spec.bodyWidth * 0.26 : 0.33;
+      return {
+        x: -driverX,
+        y: cushTopY + 0.11,
+        z: seatBaseZ + 0.2,
+        cgFactor: 0.58,
+        latchMult: 1.95,
+        damageMult: 0.5,
+        visible: true,
+      };
+    }
+    const benchZ = isBuhanka ? -0.22 : isUaz ? -0.64 : isNiva ? -0.68 : -0.54;
+    return {
+      x: -0.24,
+      y: floorY + 0.28 + 0.11,
+      z: benchZ,
+      cgFactor: 0.62,
+      latchMult: 1.85,
+      damageMult: 0.55,
+      visible: true,
+    };
+  }
+
+  if (zone === 'trunk') {
+    // Закрытый багажник: груз физически лежит внутри, не протыкая металлическую крышку!
+    const col = clampedSlot % 2 === 0 ? -1 : 1;
+    const row = Math.floor(clampedSlot / 2);
+    return {
+      x: col * 0.28,
+      y: floorY + 0.22,
+      z: -1.35 - Math.min(row, 1) * 0.35,
+      cgFactor: 0.56,
+      latchMult: 1.75,
+      damageMult: 0.6,
+      visible: false,
+    };
+  }
+
+  if (zone === 'bed') {
+    const bedCols = 3;
+    const bCol = (clampedSlot % bedCols) - 1;
+    const bRow = Math.floor(clampedSlot / bedCols);
+    const bedY = isKamaz ? 1.06 : 0.94;
+    return {
+      x: bCol * 0.56,
+      y: bedY + 0.24,
+      z: (isKamaz ? -0.35 : -0.65) - bRow * 0.64,
+      cgFactor: 0.94,
+      latchMult: 1.25,
+      damageMult: 0.85,
+      visible: true,
+    };
+  }
+
+  if (zone === 'trailer') {
+    const col = clampedSlot % 2 === 0 ? -1 : 1;
+    const row = Math.floor(clampedSlot / 2);
+    return {
+      x: col * 0.44,
+      y: 0.56,
+      z: 0.82 - row * 0.78,
+      cgFactor: 0.72,
+      latchMult: 1.15,
+      damageMult: 0.92,
+      visible: true,
+    };
+  }
+
+  // Крыша: строго внутри габаритов релингов (rackMidZ ± 0.24), на высоте поперечин rackSurfaceY.
+  // Если установлен аэробокс (roofbox), груз считается убранным ВНУТРЬ бокса и не торчит сквозь крышку.
+  const zSpread = isBuhanka ? 0.58 : isUaz ? 0.44 : isNiva ? 0.34 : 0.24;
+  const col = clampedSlot % 2 === 0 ? -1 : 1;
+  const row = Math.floor(clampedSlot / 2);
+  const zPos =
+    limit && limit.maxSlots <= 2
+      ? roofMidZ + (clampedSlot === 0 ? -zSpread * 0.8 : zSpread * 0.8)
+      : roofMidZ + (row === 0 ? -zSpread * 0.75 : zSpread * 0.75);
+  return {
+    x: limit && limit.maxSlots <= 2 ? 0 : col * 0.3,
+    y: rackSurfaceY + 0.14,
+    z: zPos,
+    cgFactor: 1.65,
+    latchMult: hasRoofbox ? 1.45 : 0.82,
+    damageMult: hasRoofbox ? 0.75 : 1.28,
+    visible: !hasRoofbox,
+  };
+}
 
 export function getLocationById(id: LocationId): WorldLocation {
   return (
@@ -739,8 +1017,76 @@ export function getLocationById(id: LocationId): WorldLocation {
   );
 }
 
+export const SAVE_SCHEMA_VERSION = 3;
+export const STARTING_MONEY_RUB = 500;
+export const MAX_SAFE_MONEY_RUB = 1_000_000_000;
+export const MAX_SAFE_XP = 10_000_000;
+
+export const FUEL_PRICE_PETROL_RUB_PER_L = 58;
+export const FUEL_PRICE_DIESEL_RUB_PER_L = 64;
+export const TOW_TRUCK_COST_RUB = 1200;
+
+export const REPAIR_FULL_COST_RUB = {
+  engine: 18000,
+  suspension: 9500,
+  brakes: 6500,
+  tires: 12000,
+} as const;
+
+export function getFuelPricePerL(isDiesel: boolean): number {
+  return isDiesel ? FUEL_PRICE_DIESEL_RUB_PER_L : FUEL_PRICE_PETROL_RUB_PER_L;
+}
+
+export function calcRefuelCostRub(missingL: number, isDiesel: boolean): number {
+  if (missingL <= 0.05) return 0;
+  return Math.max(10, Math.round(missingL * getFuelPricePerL(isDiesel)));
+}
+
+export function calcPartRepairCostRub(
+  part: keyof typeof REPAIR_FULL_COST_RUB,
+  health01: number
+): number {
+  const missing = Math.max(0, Math.min(1, 1 - health01));
+  if (missing <= 0.005) return 0;
+  return Math.max(150, Math.round(missing * REPAIR_FULL_COST_RUB[part]));
+}
+
+export const DEFAULT_VEHICLE_WEAR = {
+  engine: 1,
+  suspension: 1,
+  brakes: 1,
+  tires: 1,
+} as const;
+
+export const DEFAULT_CHARACTER = {
+  name: 'Водитель',
+  jacketColor: '#2f5d8a',
+  pantsColor: '#242c38',
+  hatKind: 'beanie' as const,
+  ownedClothingIds: ['jacket_basic', 'pants_basic', 'hat_beanie'],
+};
+
+/** Прогрессия уровня отдельной машины: ранние уровни набираются быстро ("в кайф"). */
+export function calcVehicleLevel(xp: number): {
+  level: number;
+  xpInLevel: number;
+  xpForNext: number;
+} {
+  let rem = Math.max(0, Math.floor(Number.isFinite(xp) ? xp : 0));
+  let level = 1;
+  while (level < 100) {
+    const req = 250 * level;
+    if (rem < req) {
+      return { level, xpInLevel: rem, xpForNext: req };
+    }
+    rem -= req;
+    level += 1;
+  }
+  return { level: 100, xpInLevel: 0, xpForNext: 250 * 100 };
+}
+
 export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'custom'> = 'high'): SaveState {
-  const defaultVehicle = (color: string) => ({
+  const defaultVehicle = (id: VehicleId, color: string) => ({
     color,
     upgrades: {
       chains: false,
@@ -756,17 +1102,41 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
     },
     snowCoat: 0.08,
     tuning: { ...DEFAULT_TUNING },
+    // Жигули открыты как стартовый тестовый транспорт до шага 21 (велосипед).
+    owned: id === 'zhiguli' || !BETA_ONLY_ZHIGULI,
+    xp: 0,
+    odometerKm: 0,
+    fuelL: VEHICLE_SPECS[id].fuelCapacityL,
+    wear: { ...DEFAULT_VEHICLE_WEAR },
+    livery: 'stock' as const,
+    rareParts: [] as string[],
   });
 
   return {
+    schemaVersion: SAVE_SCHEMA_VERSION,
     activeVehicle: BETA_ONLY_ZHIGULI ? 'zhiguli' : 'niva',
     vehicles: {
-      niva: defaultVehicle('#234232'),
-      zhiguli: defaultVehicle('#7f1d22'),
-      uaz469: defaultVehicle('#465239'),
-      buhanka: defaultVehicle('#24527a'),
-      zil131: defaultVehicle('#465239'),
-      kamaz4310: defaultVehicle('#c84b24'),
+      niva: defaultVehicle('niva', '#234232'),
+      zhiguli: defaultVehicle('zhiguli', '#7f1d22'),
+      uaz469: defaultVehicle('uaz469', '#465239'),
+      buhanka: defaultVehicle('buhanka', '#24527a'),
+      zil131: defaultVehicle('zil131', '#465239'),
+      kamaz4310: defaultVehicle('kamaz4310', '#c84b24'),
+    },
+    economy: {
+      moneyRub: STARTING_MONEY_RUB,
+      totalEarnedRub: 0,
+      totalSpentRub: 0,
+      completedJobs: 0,
+      tutorialStage: 'welcome',
+      giftedBikeReceived: false,
+      character: {
+        ...DEFAULT_CHARACTER,
+        ownedClothingIds: [...DEFAULT_CHARACTER.ownedClothingIds],
+      },
+      ownedProperties: [],
+      ownedBusinesses: [],
+      employees: [],
     },
     graphics: { ...GRAPHICS_PRESETS[initialPreset] },
     physics: {
@@ -792,3 +1162,4 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
     mpShowRadarNames: false,
   };
 }
+

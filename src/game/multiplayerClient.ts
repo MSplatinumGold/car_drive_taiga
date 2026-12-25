@@ -266,14 +266,32 @@ export class MultiplayerClient {
     return true;
   }
 
-  public maybeSendState(state: Omit<MpCarState, 'id'>, isMoving: boolean): void {
+  public sendCollisionReport(
+    targetId: string,
+    nx: number,
+    nz: number,
+    impactSpeed: number,
+    penetration: number
+  ): void {
+    if (!this.isConnected()) return;
+    this.send({
+      type: 'collision:report',
+      targetId,
+      nx,
+      nz,
+      impactSpeed,
+      penetration,
+    });
+  }
+
+  public maybeSendState(state: Omit<MpCarState, 'id'>, isMoving: boolean, force = false): void {
     if (!this.isConnected()) return;
     const now = performance.now();
     const changed = !this.lastSentState || hasStateChanged(state, this.lastSentState);
-    // В движении ~15 Гц, при изменении на месте сразу, а если машина стоит без изменений — keepalive раз в 2 с
-    const minInterval = isMoving ? 65 : changed ? 180 : 2000;
+    // После столкновения отправляем позицию почти сразу (не реже 35 мс); в норме ~15 Гц в движении / 2 с на стоянке
+    const minInterval = force ? 35 : isMoving ? 65 : changed ? 180 : 2000;
     if (now - this.lastSendAt < minInterval) return;
-    if (!isMoving && !changed && now - this.lastSendAt < 2000) return;
+    if (!force && !isMoving && !changed && now - this.lastSendAt < 2000) return;
     this.lastSendAt = now;
     this.lastSentState = state;
     this.sendRaw(['s', packCompactState(state, 0)]);

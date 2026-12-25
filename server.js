@@ -62,7 +62,9 @@ var MP_VEHICLE_DIMS = {
   kamaz4310: { length: 7.65, width: 2.5, height: 3.1, massKg: 8400 }
 };
 function packCompactState(s, ageMs = 0) {
-  const flags = (s.braking ? 1 : 0) | (s.reversing ? 2 : 0) | (s.chainsEquipped ? 4 : 0) | (s.trailerAttached ? 8 : 0) | (s.lightMode & 3) << 4;
+  const cargoCount = Math.max(0, Math.min(15, Math.round(s.cargoCount ?? 0)));
+  const hasCargo = cargoCount > 0;
+  const flags = (s.braking ? 1 : 0) | (s.reversing ? 2 : 0) | (s.chainsEquipped ? 4 : 0) | (s.trailerAttached ? 8 : 0) | (s.lightMode & 3) << 4 | (hasCargo ? 64 : 0);
   const sp = s.wheelSprings;
   const arr = [
     Math.round(s.x * 100),
@@ -98,6 +100,10 @@ function packCompactState(s, ageMs = 0) {
       Math.round(s.trailerQw * 1e3)
     );
   }
+  if (hasCargo) {
+    const kindBits = Math.max(0, Math.min(7, Math.round(s.cargoKindIdx ?? 0))) << 4;
+    arr.push(cargoCount | kindBits);
+  }
   return arr;
 }
 function unpackCompactState(id, arr, serverTs) {
@@ -122,11 +128,12 @@ function unpackCompactState(id, arr, serverTs) {
     qz /= qLen;
     qw /= qLen;
   }
-  const flags = Math.round(clampNum(arr[15], 0, 63, 0));
+  const flags = Math.round(clampNum(arr[15], 0, 127, 0));
   const braking = (flags & 1) !== 0;
   const reversing = (flags & 2) !== 0;
   const chainsEquipped = (flags & 4) !== 0;
   const trailerAttached = (flags & 8) !== 0;
+  const hasCargo = (flags & 64) !== 0;
   const lmRaw = flags >> 4 & 3;
   const lightMode = lmRaw >= 2 ? 2 : lmRaw >= 1 ? 1 : 0;
   let trailerX = x;
@@ -136,6 +143,7 @@ function unpackCompactState(id, arr, serverTs) {
   let trailerQy = 0;
   let trailerQz = 0;
   let trailerQw = 1;
+  let cargoIdx = 21;
   if (trailerAttached && arr.length >= 28) {
     trailerX = clampNum(arr[21], -3e5, 25e5, arr[0]) * 0.01;
     trailerY = clampNum(arr[22], -8e3, 4e4, arr[1]) * 0.01;
@@ -156,6 +164,14 @@ function unpackCompactState(id, arr, serverTs) {
       trailerQz /= tqLen;
       trailerQw /= tqLen;
     }
+    cargoIdx = 28;
+  }
+  let cargoCount = 0;
+  let cargoKindIdx = 0;
+  if (hasCargo && arr.length > cargoIdx) {
+    const packedCargo = Math.round(clampNum(arr[cargoIdx], 0, 127, 0));
+    cargoCount = packedCargo & 15;
+    cargoKindIdx = packedCargo >> 4 & 7;
   }
   const ageMs = clampNum(arr[20], 0, 5e3, 0);
   return {
@@ -193,6 +209,8 @@ function unpackCompactState(id, arr, serverTs) {
       clampNum(arr[18], 0, 1500, 330) * 1e-3,
       clampNum(arr[19], 0, 1500, 330) * 1e-3
     ],
+    cargoCount,
+    cargoKindIdx,
     t: Math.max(0, serverTs - ageMs)
   };
 }
@@ -770,6 +788,89 @@ function handleMessage(player, rawText) {
     broadcastRoom(room, { type: "chat:msg", message });
     return;
   }
+  if (parsed.type === "collision:report") {
+    if (!room.collisionsEnabled || !player.state) return;
+    if (typeof parsed.targetId !== "string" || parsed.targetId === player.id) return;
+    const target = room.players.get(parsed.targetId);
+    if (!target || !target.state) return;
+    const pairKey = player.id < target.id ? `${player.id}:${target.id}` : `${target.id}:${player.id}`;
+    const lastCol = room.pairCooldowns.get(pairKey) ?? 0;
+    if (now - lastCol < MP_COLLISION_COOLDOWN_MS) return;
+    const dimA = MP_VEHICLE_DIMS[player.profile.vehicleId];
+    const dimB = MP_VEHICLE_DIMS[target.profile.vehicleId];
+    if (Math.abs(player.state.y - target.state.y) > Math.max(dimA.height, dimB.height) * 1.1 + 1) {
+      return;
+    }
+    const dx = player.state.x - target.state.x;
+    const dz = player.state.z - target.state.z;
+    const diagA = Math.hypot(dimA.width * 0.5, dimA.length * 0.5);
+    const diagB = Math.hypot(dimB.width * 0.5, dimB.length * 0.5);
+    const dist = Math.hypot(dx, dz);
+    if (dist > diagA + diagB + 6) return;
+    let nx = clampNum(parsed.nx, -1.5, 1.5, 0);
+    let nz = clampNum(parsed.nz, -1.5, 1.5, 0);
+    const nLen = Math.hypot(nx, nz);
+    if (nLen < 1e-3) {
+      if (dist < 1e-3) {
+        nx = 1;
+        nz = 0;
+      } else {
+        nx = dx / dist;
+        nz = dz / dist;
+      }
+    } else {
+      nx /= nLen;
+      nz /= nLen;
+    }
+    if (dist > 0.05 && nx * dx + nz * dz < 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+    const speedA = Math.hypot(player.state.vx, player.state.vz);
+    const speedB = Math.hypot(target.state.vx, target.state.vz);
+    const serverRelSpeed = Math.max(
+      0,
+      -((player.state.vx - target.state.vx) * nx + (player.state.vz - target.state.vz) * nz)
+    );
+    const reportedSpeed = clampNum(parsed.impactSpeed, 0, 30, 0);
+    const impactSpeed = Math.min(28, Math.max(serverRelSpeed, reportedSpeed), speedA + speedB + 4);
+    const pen = clampNum(parsed.penetration, 0, 1.2, 0.08);
+    if (impactSpeed < 0.2 && pen < 0.04) return;
+    const invMA = 1 / dimA.massKg;
+    const invMB = 1 / dimB.massKg;
+    const invMSum = invMA + invMB;
+    const restitution = impactSpeed > 3.5 ? 0.36 : 0.16;
+    const j = impactSpeed > 0 ? (1 + restitution) * impactSpeed / invMSum : 0;
+    const jClamped = Math.min(j, 24e4);
+    const dvAx = jClamped * invMA * nx;
+    const dvAz = jClamped * invMA * nz;
+    const dvBx = -jClamped * invMB * nx;
+    const dvBz = -jClamped * invMB * nz;
+    const pushA = Math.min(0.85, pen * (invMA / invMSum) * 1.05);
+    const pushB = Math.min(0.85, pen * (invMB / invMSum) * 1.05);
+    room.pairCooldowns.set(pairKey, now);
+    broadcastRoom(room, {
+      type: "collision:impulse",
+      collision: {
+        aId: player.id,
+        bId: target.id,
+        nx,
+        nz,
+        dvAx,
+        dvAz,
+        dYawA: 0,
+        dvBx,
+        dvBz,
+        dYawB: 0,
+        pushA,
+        pushB,
+        impactSpeed,
+        t: now,
+        reportedBy: player.id
+      }
+    });
+    return;
+  }
   if (parsed.type === "state") {
     if (!parsed.state || typeof parsed.state !== "object") return;
     const nextState = sanitizeIncomingState(player.id, parsed.state, player.state);
@@ -954,7 +1055,7 @@ async function startServer() {
                 vehicleId: pb.profile.vehicleId
               }
             );
-            if (col) {
+            if (col && (col.impactSpeed > 0.15 || col.penetration > 0.08)) {
               room.pairCooldowns.set(pairKey, now);
               broadcastRoom(room, {
                 type: "collision:impulse",

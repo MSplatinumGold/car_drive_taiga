@@ -53,9 +53,19 @@ interface DebugPanelProps {
   onSwitchWorldMode: (mode: WorldModeId) => void;
   onTeleportCoords: (x: number, z: number) => void;
   onResetToSawmill: () => void;
+  onDebugAddMoney: (deltaRub: number) => void;
+  onDebugAddVehicleXp: (deltaXp: number) => void;
+  onDebugResetEconomy: () => void;
+  onDebugDrainFuel: () => void;
+  onDebugBreakEngine: () => void;
+  onDebugLoadParcel: () => void;
+  onDebugLoadCargo: () => void;
+  onDebugDropCargo: () => void;
+  onExportSave: () => string;
+  onImportSave: (rawJson: string) => { ok: true } | { ok: false; error: string };
 }
 
-type DebugTab = 'perf' | 'world' | 'beta';
+type DebugTab = 'perf' | 'world' | 'beta' | 'eco';
 
 interface PerfMemory {
   usedJSHeapSize: number;
@@ -101,6 +111,16 @@ export function DebugPanel({
   onSwitchWorldMode,
   onTeleportCoords,
   onResetToSawmill,
+  onDebugAddMoney,
+  onDebugAddVehicleXp,
+  onDebugResetEconomy,
+  onDebugDrainFuel,
+  onDebugBreakEngine,
+  onDebugLoadParcel,
+  onDebugLoadCargo,
+  onDebugDropCargo,
+  onExportSave,
+  onImportSave,
 }: DebugPanelProps) {
   const [tab, setTab] = useState<DebugTab>('perf');
   const [snap, setSnap] = useState<DebugSnapshot | null>(null);
@@ -111,6 +131,8 @@ export function DebugPanel({
   });
   const [tpX, setTpX] = useState('0');
   const [tpZ, setTpZ] = useState('7');
+  const [saveJsonText, setSaveJsonText] = useState('');
+  const [saveStatus, setSaveStatus] = useState<{ text: string; ok: boolean } | null>(null);
   const [polledTraffic, setPolledTraffic] = useState<{
     uptimeSec: number;
     bytesIn: number;
@@ -266,6 +288,14 @@ export function DebugPanel({
           }`}
         >
           Бета{snap.errors.length > 0 ? ` (${snap.errors.length})` : ''}
+        </button>
+        <button
+          onClick={() => setTab('eco')}
+          className={`cursor-pointer rounded-md px-2.5 py-1 font-semibold ${
+            tab === 'eco' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:bg-white/5'
+          }`}
+        >
+          Сейв
         </button>
       </div>
 
@@ -785,6 +815,285 @@ export function DebugPanel({
                       {err.message}
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'eco' && snap.economy && (
+          <div className="flex flex-col gap-2.5">
+            {/* Состояние схемы сохранения */}
+            <div className="rounded-lg border border-slate-400/15 bg-[#121c30] p-2.5">
+              <div className="mb-1.5 flex items-center justify-between text-[10px]">
+                <span className="font-semibold text-slate-400 uppercase">
+                  Экономика · схема v{snap.economy.schemaVersion}
+                </span>
+                <span className="text-slate-400 tabular-nums">
+                  {formatBytes(snap.economy.saveBytes)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] tabular-nums">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Баланс</span>
+                  <span className="font-semibold text-emerald-400">
+                    {snap.economy.moneyRub.toLocaleString('ru-RU')} ₽
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Заказов</span>
+                  <span className="text-white">{snap.economy.completedJobs}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Заработано</span>
+                  <span className="text-slate-200">
+                    {snap.economy.totalEarnedRub.toLocaleString('ru-RU')} ₽
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Потрачено</span>
+                  <span className="text-slate-200">
+                    {snap.economy.totalSpentRub.toLocaleString('ru-RU')} ₽
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Тутор</span>
+                  <span className="text-amber-300">{snap.economy.tutorialStage}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Подарен вел</span>
+                  <span className="text-slate-200">
+                    {snap.economy.giftedBikeReceived ? 'да' : 'нет'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Прогресс текущей машины */}
+            <div className="rounded-lg border border-slate-400/15 bg-[#121c30] p-2.5">
+              <div className="mb-1.5 flex items-center justify-between text-[10px]">
+                <span className="font-semibold text-slate-400 uppercase">
+                  {activeSpec.name}
+                </span>
+                <span className={snap.economy.activeVehicleOwned ? 'text-emerald-400' : 'text-amber-300'}>
+                  {snap.economy.activeVehicleOwned ? 'в гараже' : 'не куплена'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] tabular-nums">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Уровень</span>
+                  <span className="font-semibold text-sky-400">
+                    {snap.economy.activeVehicleLevel}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">XP</span>
+                  <span className="text-slate-200">
+                    {snap.economy.activeVehicleXpInLevel} / {snap.economy.activeVehicleXpForNext}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Бак</span>
+                  <span className="text-slate-200">
+                    {snap.economy.activeVehicleFuelL.toFixed(1)} / {snap.economy.activeVehicleFuelCapL} л
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Пробег</span>
+                  <span className="text-slate-200">
+                    {snap.economy.activeVehicleOdometerKm.toFixed(1)} км
+                  </span>
+                </div>
+                <div className="col-span-2 flex justify-between text-[10px]">
+                  <span className="text-slate-400">Износ (дв / подв / торм / шины)</span>
+                  <span className="text-slate-200">
+                    {Math.round(snap.economy.activeVehicleWear.engine * 100)}% /{' '}
+                    {Math.round(snap.economy.activeVehicleWear.suspension * 100)}% /{' '}
+                    {Math.round(snap.economy.activeVehicleWear.brakes * 100)}% /{' '}
+                    {Math.round(snap.economy.activeVehicleWear.tires * 100)}%
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Стиль</span>
+                  <span className="text-slate-200">{snap.economy.activeVehicleLivery}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">В гараже</span>
+                  <span className="text-slate-200">{snap.economy.ownedVehiclesCount}/6</span>
+                </div>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-1.5 border-t border-slate-400/15 pt-1.5 text-center text-[10px] tabular-nums">
+                <div>
+                  <div className="text-slate-400">Дома</div>
+                  <div className="font-semibold text-white">{snap.economy.propertiesCount}</div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Бизнесы</div>
+                  <div className="font-semibold text-white">{snap.economy.businessesCount}</div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Работники</div>
+                  <div className="font-semibold text-white">{snap.economy.employeesCount}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Тестовые кнопки проверки сохранения */}
+            <div className="rounded-lg border border-slate-400/15 bg-[#121c30] p-2.5">
+              <div className="mb-1.5 text-[10px] font-semibold text-slate-400 uppercase">
+                Тест экономики
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => {
+                    onDebugAddMoney(1000);
+                    setSnap(getSnapshot());
+                  }}
+                  className="cursor-pointer rounded-md border border-emerald-400/35 bg-emerald-500/10 px-2 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+                >
+                  +1 000 ₽
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugAddMoney(50000);
+                    setSnap(getSnapshot());
+                  }}
+                  className="cursor-pointer rounded-md border border-emerald-400/35 bg-emerald-500/10 px-2 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+                >
+                  +50 000 ₽
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugAddVehicleXp(250);
+                    setSnap(getSnapshot());
+                  }}
+                  className="cursor-pointer rounded-md border border-sky-400/35 bg-sky-500/10 px-2 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20"
+                >
+                  +250 XP авто
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugAddVehicleXp(2000);
+                    setSnap(getSnapshot());
+                  }}
+                  className="cursor-pointer rounded-md border border-sky-400/35 bg-sky-500/10 px-2 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20"
+                >
+                  +2 000 XP авто
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugDrainFuel();
+                    setSnap(getSnapshot());
+                  }}
+                  className="cursor-pointer rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                >
+                  Слить бак
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugBreakEngine();
+                    setSnap(getSnapshot());
+                  }}
+                  className="cursor-pointer rounded-md border border-rose-400/35 bg-rose-500/10 px-2 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20"
+                >
+                  Сломать мотор
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugLoadParcel();
+                    setSnap(getSnapshot());
+                  }}
+                  className="cursor-pointer rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                >
+                  Погрузить коробку
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugLoadCargo();
+                    setSnap(getSnapshot());
+                  }}
+                  className="cursor-pointer rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                >
+                  Разный груз
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugDropCargo();
+                    setSnap(getSnapshot());
+                  }}
+                  className="col-span-2 cursor-pointer rounded-md border border-slate-400/35 bg-slate-500/10 px-2 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-500/20"
+                >
+                  Сбросить груз
+                </button>
+                <button
+                  onClick={() => {
+                    onDebugResetEconomy();
+                    setSaveStatus({ text: 'Экономика сброшена до 500 ₽', ok: true });
+                    setSnap(getSnapshot());
+                  }}
+                  className="col-span-2 cursor-pointer rounded-md border border-rose-400/35 bg-rose-500/10 px-2 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20"
+                >
+                  Сброс экономики (500 ₽, XP 0)
+                </button>
+              </div>
+            </div>
+
+            {/* Экспорт / Импорт JSON */}
+            <div className="rounded-lg border border-slate-400/15 bg-[#121c30] p-2.5">
+              <div className="mb-1.5 text-[10px] font-semibold text-slate-400 uppercase">
+                Бэкап сохранения (JSON)
+              </div>
+              <div className="mb-1.5 grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => {
+                    const json = onExportSave();
+                    setSaveJsonText(json);
+                    try {
+                      const blob = new Blob([json], { type: 'application/json' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'taiga_drive_save.json';
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      setSaveStatus({ text: 'Файл выгружен и показан ниже', ok: true });
+                    } catch {
+                      setSaveStatus({ text: 'JSON показан ниже (скачивание недоступно)', ok: true });
+                    }
+                  }}
+                  className="cursor-pointer rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  Экспорт JSON
+                </button>
+                <button
+                  onClick={() => {
+                    const res = onImportSave(saveJsonText);
+                    if (res.ok) {
+                      setSaveStatus({ text: 'Сохранение успешно применено', ok: true });
+                      setSnap(getSnapshot());
+                    } else {
+                      setSaveStatus({ text: res.error, ok: false });
+                    }
+                  }}
+                  className="cursor-pointer rounded-md border border-slate-400/30 bg-[#0b1220] px-2 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-amber-400/60"
+                >
+                  Импорт JSON
+                </button>
+              </div>
+              <textarea
+                value={saveJsonText}
+                onChange={(e) => setSaveJsonText(e.target.value)}
+                placeholder="Вставьте JSON сохранения сюда для импорта..."
+                rows={4}
+                className="w-full rounded-md border border-slate-400/25 bg-[#0b1220] p-2 font-mono text-[10px] text-slate-200 placeholder:text-slate-500"
+              />
+              {saveStatus && (
+                <div
+                  className={`mt-1 text-[10px] ${
+                    saveStatus.ok ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {saveStatus.text}
                 </div>
               )}
             </div>

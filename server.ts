@@ -13,6 +13,7 @@ import {
   MP_MAX_MSG_BYTES,
   MP_MAX_PLAYERS,
   MP_TICK_HZ,
+  MP_VEHICLE_DIMS,
   MP_WS_PATH,
   packCompactState,
   resolveCarPairCollision,
@@ -444,6 +445,100 @@ function handleMessage(player: ConnectedPlayer, rawText: string): void {
     return;
   }
 
+  if (parsed.type === 'collision:report') {
+    if (!room.collisionsEnabled || !player.state) return;
+    if (typeof parsed.targetId !== 'string' || parsed.targetId === player.id) return;
+    const target = room.players.get(parsed.targetId);
+    if (!target || !target.state) return;
+
+    const pairKey = player.id < target.id ? `${player.id}:${target.id}` : `${target.id}:${player.id}`;
+    const lastCol = room.pairCooldowns.get(pairKey) ?? 0;
+    if (now - lastCol < MP_COLLISION_COOLDOWN_MS) return;
+
+    const dimA = MP_VEHICLE_DIMS[player.profile.vehicleId];
+    const dimB = MP_VEHICLE_DIMS[target.profile.vehicleId];
+    if (Math.abs(player.state.y - target.state.y) > Math.max(dimA.height, dimB.height) * 1.1 + 1.0) {
+      return;
+    }
+
+    const dx = player.state.x - target.state.x;
+    const dz = player.state.z - target.state.z;
+    const diagA = Math.hypot(dimA.width * 0.5, dimA.length * 0.5);
+    const diagB = Math.hypot(dimB.width * 0.5, dimB.length * 0.5);
+    const dist = Math.hypot(dx, dz);
+    // Допуск 6 м учитывает буфер интерполяции 135 мс и тикрейт 15 Гц при езде на скорости
+    if (dist > diagA + diagB + 6.0) return;
+
+    // Нормаль всегда направлена от B (жертвы) к A (инициатору), защита от подмены знака клиентом
+    let nx = clampNum(parsed.nx, -1.5, 1.5, 0);
+    let nz = clampNum(parsed.nz, -1.5, 1.5, 0);
+    const nLen = Math.hypot(nx, nz);
+    if (nLen < 1e-3) {
+      if (dist < 1e-3) {
+        nx = 1;
+        nz = 0;
+      } else {
+        nx = dx / dist;
+        nz = dz / dist;
+      }
+    } else {
+      nx /= nLen;
+      nz /= nLen;
+    }
+    if (dist > 0.05 && nx * dx + nz * dz < 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+
+    const speedA = Math.hypot(player.state.vx, player.state.vz);
+    const speedB = Math.hypot(target.state.vx, target.state.vz);
+    const serverRelSpeed = Math.max(
+      0,
+      -((player.state.vx - target.state.vx) * nx + (player.state.vz - target.state.vz) * nz)
+    );
+    const reportedSpeed = clampNum(parsed.impactSpeed, 0, 30, 0);
+    const impactSpeed = Math.min(28, Math.max(serverRelSpeed, reportedSpeed), speedA + speedB + 4);
+    const pen = clampNum(parsed.penetration, 0, 1.2, 0.08);
+    if (impactSpeed < 0.2 && pen < 0.04) return;
+
+    const invMA = 1 / dimA.massKg;
+    const invMB = 1 / dimB.massKg;
+    const invMSum = invMA + invMB;
+    const restitution = impactSpeed > 3.5 ? 0.36 : 0.16;
+    const j = (impactSpeed > 0 ? ((1 + restitution) * impactSpeed) / invMSum : 0);
+    const jClamped = Math.min(j, 240000);
+
+    const dvAx = jClamped * invMA * nx;
+    const dvAz = jClamped * invMA * nz;
+    const dvBx = -jClamped * invMB * nx;
+    const dvBz = -jClamped * invMB * nz;
+    const pushA = Math.min(0.85, pen * (invMA / invMSum) * 1.05);
+    const pushB = Math.min(0.85, pen * (invMB / invMSum) * 1.05);
+
+    room.pairCooldowns.set(pairKey, now);
+    broadcastRoom(room, {
+      type: 'collision:impulse',
+      collision: {
+        aId: player.id,
+        bId: target.id,
+        nx,
+        nz,
+        dvAx,
+        dvAz,
+        dYawA: 0,
+        dvBx,
+        dvBz,
+        dYawB: 0,
+        pushA,
+        pushB,
+        impactSpeed,
+        t: now,
+        reportedBy: player.id,
+      },
+    });
+    return;
+  }
+
   if (parsed.type === 'state') {
     if (!parsed.state || typeof parsed.state !== 'object') return;
     const nextState = sanitizeIncomingState(player.id, parsed.state as unknown as Record<string, unknown>, player.state);
@@ -654,7 +749,7 @@ async function startServer(): Promise<void> {
               }
             );
 
-            if (col) {
+            if (col && (col.impactSpeed > 0.15 || col.penetration > 0.08)) {
               room.pairCooldowns.set(pairKey, now);
               broadcastRoom(room, {
                 type: 'collision:impulse',

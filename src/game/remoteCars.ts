@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { buildCarRig, buildTrailerRig, type CarRig, type TrailerRig } from './carBuilder';
-import { VEHICLE_SPECS } from './constants';
+import { buildCarRig, buildTrailerRig, createCargoObject, type CarRig, type TrailerRig } from './carBuilder';
+import { CARGO_KIND_ORDER, VEHICLE_SPECS } from './constants';
 import type { ProceduralTextureSet } from './textures';
 import type { MaterialTier, VehicleId, VehicleOwnedState } from './types';
 import type { MpCarState, MpPlayerProfile } from '../shared/multiplayerProtocol';
@@ -17,6 +17,8 @@ interface RemoteCarEntry {
   labelTex: THREE.CanvasTexture;
   labelMat: THREE.SpriteMaterial;
   wheelSpin: number;
+  cargoKey: string;
+  cargoMeshes: THREE.Object3D[];
   lastRenderPos: THREE.Vector3;
   smoothOffset: THREE.Vector3;
   initialized: boolean;
@@ -338,6 +340,30 @@ export class RemoteCarsSystem {
       } else if (entry.trailerRig) {
         entry.trailerRig.root.visible = false;
       }
+
+      // Лёгкая синхронизация визуала груза на крыше/в кузове удалённого игрока
+      const remoteCargoCount = Math.min(4, Math.max(0, interp.cargoCount ?? 0));
+      const remoteCargoKindIdx = Math.min(
+        CARGO_KIND_ORDER.length - 1,
+        Math.max(0, interp.cargoKindIdx ?? 0)
+      );
+      const nextCargoKey = `${remoteCargoCount}|${remoteCargoKindIdx}`;
+      if (nextCargoKey !== entry.cargoKey) {
+        for (const cm of entry.cargoMeshes) {
+          entry.rig.cargoRackGroup.remove(cm);
+        }
+        entry.cargoMeshes = [];
+        const kind = CARGO_KIND_ORDER[remoteCargoKindIdx];
+        for (let ci = 0; ci < remoteCargoCount; ci++) {
+          const m = createCargoObject(kind, this.tier, this.tex);
+          const col = ci % 2 === 0 ? -0.32 : 0.32;
+          const row = Math.floor(ci / 2) - 0.5;
+          m.position.set(col, entry.rig.rackTopY + 0.16, entry.rig.rackCenterZ + row * 0.52);
+          entry.rig.cargoRackGroup.add(m);
+          entry.cargoMeshes.push(m);
+        }
+        entry.cargoKey = nextCargoKey;
+      }
     }
   }
 
@@ -466,16 +492,23 @@ export class RemoteCarsSystem {
   }
 
   private createEntry(profile: MpPlayerProfile, profileKey: string): RemoteCarEntry {
+    const spec = VEHICLE_SPECS[profile.vehicleId];
     const owned: VehicleOwnedState = {
       color: profile.color,
       upgrades: profile.upgrades,
       snowCoat: 0.08,
       tuning: profile.tuning,
+      owned: true,
+      xp: 0,
+      odometerKm: 0,
+      fuelL: spec.fuelCapacityL,
+      wear: { engine: 1, suspension: 1, brakes: 1, tires: 1 },
+      livery: 'stock',
+      rareParts: [],
     };
     const rig = buildCarRig(profile.vehicleId, owned, this.tier, this.tex, this.castShadows);
     // Скрываем локальное зеркало салона у чужих машин (экономит рендер-память)
     rig.rearviewMirrorMesh.visible = false;
-    const spec = VEHICLE_SPECS[profile.vehicleId];
     const lbl = createNameLabel(profile.name, spec.name);
     lbl.sprite.position.set(0, spec.bodyHeight + 1.05, 0);
     rig.root.add(lbl.sprite);
@@ -492,6 +525,8 @@ export class RemoteCarsSystem {
       labelTex: lbl.tex,
       labelMat: lbl.mat,
       wheelSpin: 0,
+      cargoKey: '0|0',
+      cargoMeshes: [],
       lastRenderPos: new THREE.Vector3(),
       smoothOffset: new THREE.Vector3(),
       initialized: false,

@@ -10,6 +10,7 @@ import {
   Map as MapIcon,
   Menu,
   MessageSquare,
+  Package,
   Radio,
   Send,
   Sun,
@@ -60,12 +61,15 @@ interface HudOverlayProps {
   onTypingChat: (typing: boolean) => void;
   onOpenPause: () => void;
   onOpenBase: () => void;
+  onOpenJobs: () => void;
+  onInteractJob: () => void;
   onOpenMultiplayer: () => void;
   onCycleCamera: () => void;
   onCycleTime: () => void;
   onCycleWeather: () => void;
   onCycleSeason: () => void;
   onToggleTrailer: () => void;
+  onRefuel: () => void;
   onCycleHud: () => void;
   onToggleMute: () => void;
   onTeleport: (locId: LocationId) => void;
@@ -316,39 +320,86 @@ function FrostOverlay({ level, inCabin }: { level: number; inCabin: boolean }) {
 }
 
 /**
- * Верхний радар-компас мультиплеера: показывает других игроков цветными точками (и никами, если включено в настройках).
+ * Верхний радар-компас: показывает точку активного заказа (в одиночке и сети) и других игроков в мультиплеере.
  * Без backdrop-blur для стабильного FPS поверх WebGL.
  */
 function MpPlayerRadar({
   peers,
+  activeJob,
   showNames,
   compact = false,
 }: {
   peers: NonNullable<HudSnapshot['mpRadarPeers']>;
+  activeJob?: HudSnapshot['activeJob'];
   showNames: boolean;
   compact?: boolean;
 }) {
-  if (peers.length === 0) return null;
+  if (peers.length === 0 && !activeJob) return null;
   const maxHalfRad = (105 * Math.PI) / 180;
 
   return (
     <div
       className={`pointer-events-none fixed left-1/2 z-10 flex -translate-x-1/2 flex-col items-center select-none ${
-        compact ? 'top-13 w-[min(280px,calc(100vw-20px))]' : 'top-14 w-[min(340px,calc(100vw-24px))] xl:top-3'
+        compact
+          ? 'top-13 w-[min(290px,calc(100vw-20px))]'
+          : 'top-14 w-[min(390px,calc(100vw-24px))] xl:top-3 xl:w-[440px] 2xl:w-[500px]'
       }`}
     >
-      <div className="relative h-7 w-full overflow-visible rounded-lg border border-slate-400/25 bg-[#0b1220]/84">
-        {/* Центральная риска курса и боковые деления */}
-        <div className="absolute top-0 bottom-0 left-1/2 w-px -translate-x-1/2 bg-amber-400/75" />
-        <div className="absolute top-1.5 bottom-1.5 left-[28%] w-px bg-slate-500/35" />
-        <div className="absolute top-1.5 bottom-1.5 left-[72%] w-px bg-slate-500/35" />
+      <div
+        className={`relative w-full overflow-visible rounded-lg border border-slate-300/30 bg-[#0b1220]/86 ${
+          compact ? 'h-7' : 'h-8 xl:h-9'
+        }`}
+      >
+        {/* Центральная риска направления камеры и боковые деления */}
+        <div className="absolute top-0 bottom-0 left-1/2 w-0.5 -translate-x-1/2 bg-amber-400/80" />
+        <div className="absolute top-1.5 bottom-1.5 left-[28%] w-px bg-slate-400/40" />
+        <div className="absolute top-1.5 bottom-1.5 left-[72%] w-px bg-slate-400/40" />
+
+        {activeJob && (() => {
+          const clamped = Math.max(-maxHalfRad, Math.min(maxHalfRad, activeJob.targetScreenAngleRad));
+          const isBehind = Math.abs(activeJob.targetScreenAngleRad) > maxHalfRad;
+          const pct = 50 + (clamped / maxHalfRad) * 45;
+          const distLabel =
+            activeJob.targetDistM >= 1000
+              ? `${(activeJob.targetDistM / 1000).toFixed(1)} км`
+              : `${activeJob.targetDistM} м`;
+          const isDeliver = activeJob.stage === 'deliver';
+
+          return (
+            <div
+              className="absolute top-1/2 z-10 -translate-x-1/2 -translate-y-1/2"
+              style={{ left: `${pct.toFixed(1)}%` }}
+            >
+              <div
+                className={`rotate-45 border border-white shadow ${
+                  isDeliver ? 'bg-emerald-400' : 'bg-amber-400'
+                }`}
+                style={{
+                  width: isBehind ? 10 : 12,
+                  height: isBehind ? 10 : 12,
+                  opacity: isBehind ? 0.8 : 1,
+                }}
+              />
+              <div
+                className={`absolute top-full left-1/2 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded border bg-[#0b1220]/94 px-1.5 py-0.5 leading-none font-semibold tabular-nums ${
+                  isDeliver
+                    ? 'border-emerald-400/45 text-emerald-200'
+                    : 'border-amber-400/45 text-amber-200'
+                } ${compact ? 'text-[10px]' : 'text-[11px] xl:text-xs'}`}
+              >
+                <span>{isDeliver ? 'Сдача' : 'Погрузка'}: {activeJob.targetName}</span>
+                <span className="ml-1 text-white">{distLabel}</span>
+              </div>
+            </div>
+          );
+        })()}
 
         {peers.map((peer, idx) => {
           const clamped = Math.max(-maxHalfRad, Math.min(maxHalfRad, peer.screenAngleRad));
           const isBehind = Math.abs(peer.screenAngleRad) > maxHalfRad;
           const pct = 50 + (clamped / maxHalfRad) * 45;
           const distLabel = peer.distM >= 1000 ? `${(peer.distM / 1000).toFixed(1)} км` : `${peer.distM} м`;
-          const staggerDown = showNames && idx % 2 === 1;
+          const staggerDown = activeJob ? true : idx % 2 === 1;
 
           return (
             <div
@@ -357,24 +408,28 @@ function MpPlayerRadar({
               style={{ left: `${pct.toFixed(1)}%` }}
             >
               <div
-                className="flex items-center justify-center rounded-full border border-white/85 shadow"
+                className="flex items-center justify-center rounded-full border border-white/90 shadow"
                 style={{
-                  width: isBehind ? 9 : 11,
-                  height: isBehind ? 9 : 11,
+                  width: isBehind ? 10 : 12,
+                  height: isBehind ? 10 : 12,
                   backgroundColor: peer.color,
-                  opacity: isBehind ? 0.72 : 1,
+                  opacity: isBehind ? 0.78 : 1,
                 }}
               />
-              {showNames && (
-                <div
-                  className={`absolute top-full left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[#0b1220]/90 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-slate-100 ${
-                    staggerDown ? 'mt-5' : 'mt-1.5'
-                  }`}
-                >
-                  {peer.name}
-                  <span className="ml-1 font-normal text-slate-400 tabular-nums">{distLabel}</span>
-                </div>
-              )}
+              <div
+                className={`absolute top-full left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[#0b1220]/92 px-1.5 py-0.5 leading-none font-semibold text-slate-100 tabular-nums ${
+                  compact ? 'text-[10px]' : 'text-[11px] xl:text-xs'
+                } ${staggerDown ? 'mt-5.5 xl:mt-6' : 'mt-1.5'}`}
+              >
+                {showNames ? (
+                  <>
+                    <span>{peer.name}</span>
+                    <span className="ml-1 font-medium text-amber-300">{distLabel}</span>
+                  </>
+                ) : (
+                  <span className="font-medium text-amber-300">{distLabel}</span>
+                )}
+              </div>
             </div>
           );
         })}
@@ -427,7 +482,7 @@ function MpChatWidget({
       return;
     }
     setPreviewVisible(true);
-    const t = window.setTimeout(() => setPreviewVisible(false), 6000);
+    const t = window.setTimeout(() => setPreviewVisible(false), 8500);
     return () => window.clearTimeout(t);
   }, [lastMsgId, open]);
 
@@ -457,39 +512,39 @@ function MpChatWidget({
       }`}
     >
       {open ? (
-        <div className="flex w-[min(320px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl border border-slate-400/25 bg-[#0b1220]/94 text-slate-100 shadow-xl">
-          <div className="flex items-center justify-between border-b border-slate-400/15 px-3 py-1.5 text-[11px] font-semibold text-slate-300">
-            <span className="flex items-center gap-1.5">
-              <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
+        <div className="flex w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl border border-slate-300/35 bg-[#0b1220]/96 text-slate-100 shadow-2xl xl:w-[460px] 2xl:w-[520px]">
+          <div className="flex items-center justify-between border-b border-slate-400/20 px-3.5 py-2 text-xs font-semibold text-slate-200 sm:text-[13px] 2xl:text-sm">
+            <span className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 text-sky-400" />
               Чат комнаты
             </span>
             <button
               type="button"
               onClick={() => onToggleOpen(false)}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-400 hover:text-white"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-slate-300 hover:bg-slate-800 hover:text-white"
               title="Закрыть (Esc)"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
 
           <div
             ref={listRef}
-            className="flex max-h-40 min-h-[56px] flex-col gap-1 overflow-y-auto px-3 py-2 text-xs"
+            className="flex max-h-56 min-h-[84px] flex-col gap-1.5 overflow-y-auto px-3.5 py-2.5 text-[13px] sm:max-h-64 sm:text-sm 2xl:max-h-76 2xl:text-[15px]"
           >
             {messages.length === 0 ? (
-              <div className="text-[11px] text-slate-500">Сообщений пока нет</div>
+              <div className="text-xs text-slate-400 sm:text-[13px]">Сообщений пока нет</div>
             ) : (
               messages.map((m) => (
                 <div key={m.id} className="leading-snug break-words">
-                  <span className="mr-1 text-[10px] text-slate-500 tabular-nums">
+                  <span className="mr-1.5 text-[11px] text-slate-400 tabular-nums sm:text-xs">
                     {formatTime(m.ts)}
                   </span>
                   <span
-                    className="mr-1 inline-block h-2 w-2 rounded-full align-middle"
+                    className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle"
                     style={{ backgroundColor: m.color }}
                   />
-                  <span className="mr-1 font-semibold text-slate-200">{m.name}:</span>
+                  <span className="mr-1.5 font-semibold text-white">{m.name}:</span>
                   <span className="text-slate-100">{m.text}</span>
                 </div>
               ))
@@ -501,7 +556,7 @@ function MpChatWidget({
               e.preventDefault();
               submit();
             }}
-            className="flex items-center gap-1.5 border-t border-slate-400/15 p-2"
+            className="flex items-center gap-2 border-t border-slate-400/20 p-2.5"
           >
             <input
               ref={inputRef}
@@ -517,39 +572,39 @@ function MpChatWidget({
                 }
               }}
               placeholder="Сообщение... (Enter)"
-              className="min-w-0 flex-1 rounded-md border border-slate-400/25 bg-[#131d31] px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400/70"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-slate-400/30 bg-[#131d31] px-3 text-sm text-white outline-none focus:border-amber-400/80 sm:h-10 2xl:text-[15px]"
             />
             <button
               type="submit"
-              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400"
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 sm:h-10 sm:w-10"
               title="Отправить"
             >
-              <Send className="h-3.5 w-3.5" />
+              <Send className="h-4 w-4" />
             </button>
           </form>
         </div>
       ) : (
-        <div className="flex max-w-[min(300px,calc(100vw-24px))] flex-col items-start gap-1">
+        <div className="flex max-w-[min(420px,calc(100vw-24px))] flex-col items-start gap-1.5 xl:max-w-[500px]">
           {previewVisible && latest && (
-            <div className="pointer-events-none rounded-md border border-slate-400/20 bg-[#0b1220]/86 px-2.5 py-1 text-[11px] leading-snug text-slate-100 break-words">
+            <div className="pointer-events-none rounded-lg border border-slate-300/30 bg-[#0b1220]/92 px-3 py-1.5 text-xs leading-snug text-slate-100 shadow-lg break-words sm:text-sm 2xl:text-[15px]">
               <span
-                className="mr-1 inline-block h-2 w-2 rounded-full align-middle"
+                className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full align-middle"
                 style={{ backgroundColor: latest.color }}
               />
-              <span className="mr-1 font-semibold text-slate-200">{latest.name}:</span>
+              <span className="mr-1.5 font-semibold text-white">{latest.name}:</span>
               <span>{latest.text}</span>
             </div>
           )}
           <button
             type="button"
             onClick={() => onToggleOpen(true)}
-            className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/82 px-2.5 text-[11px] font-semibold text-slate-200 hover:border-sky-400/60"
+            className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-300/30 bg-[#0b1220]/88 px-3.5 text-xs font-semibold text-slate-100 shadow hover:border-sky-400/70 sm:h-10 sm:text-sm"
             title="Открыть чат (Enter)"
           >
-            <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
-            <span>Чат</span>
+            <MessageSquare className="h-4 w-4 text-sky-400" />
+            <span>Чат (Enter)</span>
             {unread > 0 && (
-              <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] leading-none font-bold text-slate-950 tabular-nums">
+              <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[11px] leading-none font-bold text-slate-950 tabular-nums">
                 {unread > 99 ? '99+' : unread}
               </span>
             )}
@@ -615,12 +670,15 @@ export function HudOverlay({
   onTypingChat,
   onOpenPause,
   onOpenBase,
+  onOpenJobs,
+  onInteractJob,
   onOpenMultiplayer,
   onCycleCamera,
   onCycleTime,
   onCycleWeather,
   onCycleSeason,
   onToggleTrailer,
+  onRefuel,
   onCycleHud,
   onToggleMute,
   onTeleport,
@@ -934,8 +992,13 @@ export function HudOverlay({
       <>
         <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
         {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
-        {mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0 && (
-          <MpPlayerRadar peers={hud.mpRadarPeers} showNames={mpShowRadarNames} compact />
+        {(hud.activeJob || (mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0)) && (
+          <MpPlayerRadar
+            peers={mpConnected && hud.mpRadarPeers ? hud.mpRadarPeers : []}
+            activeJob={hud.activeJob}
+            showNames={mpShowRadarNames}
+            compact
+          />
         )}
         {mpConnected && (
           <MpChatWidget
@@ -972,6 +1035,17 @@ export function HudOverlay({
               >
                 <Wrench className="h-3.5 w-3.5" />
                 Гараж
+              </button>
+              <button
+                onClick={onOpenJobs}
+                className={`flex h-9 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold ${
+                  hud.activeJob
+                    ? 'border-emerald-400/55 bg-emerald-950/80 text-emerald-200'
+                    : 'border-slate-400/25 bg-[#0b1220]/84 text-slate-100'
+                }`}
+              >
+                <Package className="h-3.5 w-3.5 text-emerald-400" />
+                {hud.activeJob ? 'В пути' : 'Заказы'}
               </button>
             </div>
 
@@ -1083,8 +1157,12 @@ export function HudOverlay({
       <>
         <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
         {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
-        {mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0 && (
-          <MpPlayerRadar peers={hud.mpRadarPeers} showNames={mpShowRadarNames} />
+        {(hud.activeJob || (mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0)) && (
+          <MpPlayerRadar
+            peers={mpConnected && hud.mpRadarPeers ? hud.mpRadarPeers : []}
+            activeJob={hud.activeJob}
+            showNames={mpShowRadarNames}
+          />
         )}
         {mpConnected && (
           <MpChatWidget
@@ -1119,13 +1197,26 @@ export function HudOverlay({
                 <Menu className="h-3.5 w-3.5" />
               </button>
             </div>
-            <button
-              onClick={onOpenBase}
-              className="pointer-events-auto flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-amber-500 px-3 text-xs font-bold text-slate-950"
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              Гараж (B)
-            </button>
+            <div className="pointer-events-auto flex items-center gap-1.5">
+              <button
+                onClick={onOpenJobs}
+                className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-bold ${
+                  hud.activeJob
+                    ? 'border-emerald-400/60 bg-emerald-950/85 text-emerald-200'
+                    : 'border-slate-400/25 bg-[#0b1220]/75 text-slate-100 hover:border-emerald-400/60'
+                }`}
+              >
+                <Package className="h-3.5 w-3.5 text-emerald-400" />
+                Заказы (Z)
+              </button>
+              <button
+                onClick={onOpenBase}
+                className="flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-amber-500 px-3 text-xs font-bold text-slate-950"
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                Гараж (B)
+              </button>
+            </div>
           </div>
           {hud.toast && (
             <div className="self-center rounded-md border border-slate-400/25 bg-[#0b1220]/88 px-3 py-1.5 text-xs font-medium text-white">
@@ -1142,8 +1233,12 @@ export function HudOverlay({
     <>
       <SpeedLinesOverlay intensity={hud.speedFxIntensity} />
       {hud.frostEnabled && <FrostOverlay level={hud.frostLevel} inCabin={inCabin} />}
-      {mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0 && (
-        <MpPlayerRadar peers={hud.mpRadarPeers} showNames={mpShowRadarNames} />
+      {(hud.activeJob || (mpConnected && hud.mpRadarPeers && hud.mpRadarPeers.length > 0)) && (
+        <MpPlayerRadar
+          peers={mpConnected && hud.mpRadarPeers ? hud.mpRadarPeers : []}
+          activeJob={hud.activeJob}
+          showNames={mpShowRadarNames}
+        />
       )}
       {mpConnected && (
         <MpChatWidget
@@ -1243,6 +1338,18 @@ export function HudOverlay({
               </button>
 
               <button
+                onClick={onOpenJobs}
+                className={`pointer-events-auto inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  hud.activeJob
+                    ? 'border-emerald-400/55 bg-emerald-950/80 text-emerald-200 hover:bg-emerald-900/80'
+                    : 'border-slate-400/30 bg-[#0b1220]/84 text-slate-200 hover:border-emerald-400/60'
+                }`}
+              >
+                <Package className="h-3.5 w-3.5 text-emerald-400" />
+                {hud.activeJob ? 'Заказ в пути (Z)' : 'Заказы (Z)'}
+              </button>
+
+              <button
                 onClick={onOpenMultiplayer}
                 className={`pointer-events-auto inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                   mpConnected
@@ -1296,6 +1403,77 @@ export function HudOverlay({
           {hud.winchActive && (
             <div className="rounded-md border border-amber-400/50 bg-[#0b1220]/90 px-2.5 py-1 text-[11px] font-semibold text-amber-400 tabular-nums">
               Лебёдка тянет · {hud.winchDistance.toFixed(1)} м
+            </div>
+          )}
+
+          {hud.isBrokenDown && (
+            <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-rose-400/60 bg-[#0b1220]/94 px-3 py-1.5 text-xs font-bold text-rose-300">
+              <span>
+                {hud.breakdownReason === 'fuel'
+                  ? 'Бензин кончился!'
+                  : hud.breakdownReason === 'tire'
+                  ? 'Лопнула шина / пробит диск!'
+                  : hud.breakdownReason === 'suspension'
+                  ? 'Сломана подвеска!'
+                  : 'Двигатель сломан!'}
+              </span>
+              <button
+                onClick={() => onAction('tow')}
+                className="cursor-pointer rounded bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
+              >
+                Эвакуатор (R)
+              </button>
+            </div>
+          )}
+
+          {!hud.isBrokenDown && hud.nearGasStationName && hud.refuelFullCostRub > 0 && (
+            <button
+              onClick={onRefuel}
+              className="pointer-events-auto cursor-pointer rounded-lg border border-emerald-400/55 bg-[#0b1220]/92 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/20"
+            >
+              {hud.nearGasStationName} · Заправить (K) · {hud.refuelFullCostRub.toLocaleString('ru-RU')} ₽
+            </button>
+          )}
+
+          {hud.droppedCargoCount > 0 && hud.nearestDroppedCargoDistM !== null && (
+            <button
+              onClick={() => onAction('pickup')}
+              className="pointer-events-auto cursor-pointer rounded-lg border border-amber-400/60 bg-[#0b1220]/92 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/20"
+            >
+              Выпал груз: {hud.nearestDroppedCargoLabel ?? 'груз'} · {hud.nearestDroppedCargoDistM.toFixed(1)} м
+              {hud.nearestDroppedCargoDistM <= 5.8 ? ' · Подобрать (P)' : ''}
+            </button>
+          )}
+
+          {hud.activeJob && (
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-lg border border-emerald-400/45 bg-[#0b1220]/90 px-3 py-1.5 text-xs text-slate-100">
+              <Package
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  hud.activeJob.stage === 'deliver' ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              />
+              <span className="font-semibold">
+                {hud.activeJob.stage === 'deliver' ? 'Везём' : 'Погрузка'}:{' '}
+                {hud.activeJob.targetName}
+              </span>
+              <span className="font-mono text-sky-300 tabular-nums">
+                {hud.activeJob.targetDistM >= 1000
+                  ? `${(hud.activeJob.targetDistM / 1000).toFixed(1)} км`
+                  : `${hud.activeJob.targetDistM} м`}
+              </span>
+              {hud.activeJob.stage === 'deliver' && (
+                <span className="text-[11px] text-emerald-300 tabular-nums">
+                  {hud.activeJob.integrityPct}% ({hud.activeJob.cargoCount}/{hud.activeJob.expectedCargoCount})
+                </span>
+              )}
+              {hud.activeJob.nearTarget && (
+                <button
+                  onClick={onInteractJob}
+                  className="cursor-pointer rounded bg-emerald-500 px-2 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-emerald-400"
+                >
+                  {hud.activeJob.actionLabel}
+                </button>
+              )}
             </div>
           )}
 
@@ -1435,8 +1613,75 @@ export function HudOverlay({
                 />
               </div>
 
+              {/* Топливо, состояние и баланс (шаг 17) */}
+              {(() => {
+                const fuelPct = Math.max(0, Math.min(100, (hud.fuelL / Math.max(1, hud.fuelCapL)) * 100));
+                const minWearPct = Math.round(
+                  Math.min(hud.wear.engine, hud.wear.suspension, hud.wear.brakes, hud.wear.tires) * 100
+                );
+                return (
+                  <div className="mt-2 flex flex-col gap-1 border-t border-slate-400/15 pt-1.5 text-[10px] tabular-nums">
+                    <div className="flex items-center gap-2">
+                      <span className="w-8 shrink-0 text-slate-400">БАК</span>
+                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full"
+                          style={{
+                            width: `${fuelPct}%`,
+                            background: fuelPct < 20 ? '#ef4444' : fuelPct < 45 ? '#f59e0b' : '#22c55e',
+                          }}
+                        />
+                      </div>
+                      <span className={`w-10 text-right ${fuelPct < 20 ? 'font-bold text-rose-400' : 'text-slate-300'}`}>
+                        {hud.fuelL.toFixed(0)}л
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-8 shrink-0 text-slate-400">АВТО</span>
+                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full"
+                          style={{
+                            width: `${minWearPct}%`,
+                            background: minWearPct <= 20 ? '#ef4444' : minWearPct <= 55 ? '#f59e0b' : '#38bdf8',
+                          }}
+                        />
+                      </div>
+                      <span className={`w-10 text-right ${minWearPct <= 20 ? 'font-bold text-rose-400' : 'text-slate-300'}`}>
+                        {minWearPct}%
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between pt-0.5 text-[10px]">
+                      <span className="text-slate-400">{hud.odometerKm.toFixed(1)} км</span>
+                      <span className="font-bold text-emerald-400">
+                        {hud.moneyRub.toLocaleString('ru-RU')} ₽
+                      </span>
+                    </div>
+                    {(hud.cargoSlotsOnRack > 0 || hud.droppedCargoCount > 0) && (
+                      <div className="flex items-center justify-between border-t border-slate-400/10 pt-1 text-[10px]">
+                        <span className={hud.cargoOverloadRatio > 1 ? 'font-bold text-rose-400' : 'text-amber-300'}>
+                          ГРУЗ: {hud.cargoSlotsOnRack} · {hud.cargoMassKg}/{hud.cargoMaxPayloadKg} кг
+                          {hud.cargoOverloadRatio > 1 ? ' !' : ''}
+                        </span>
+                        <span
+                          className={
+                            hud.cargoIntegrityPct < 50
+                              ? 'font-bold text-rose-400'
+                              : hud.cargoIntegrityPct < 80
+                              ? 'text-amber-300'
+                              : 'text-emerald-300'
+                          }
+                        >
+                          {hud.cargoIntegrityPct}%
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {hud.turboBoost > 0.08 && (
-                <div className="mt-1.5 flex items-center justify-end text-[11px] tabular-nums text-sky-400">
+                <div className="mt-1 flex items-center justify-end text-[11px] tabular-nums text-sky-400">
                   +{hud.turboBoost.toFixed(1)} бар
                 </div>
               )}

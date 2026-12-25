@@ -141,62 +141,94 @@ function buildCargoMesh(
 ): THREE.Object3D {
   const g = new THREE.Group();
   const tpl = CARGO_TEMPLATES[kind];
-  if (kind === 'crate') {
-    const m = new THREE.Mesh(
-      new THREE.BoxGeometry(0.56, 0.3, 0.46),
+  if (kind === 'parcel') {
+    // Обычная картонная коробка со скотчем и белой наклейкой доставки
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.28, 0.36),
       makeMat(tier, {
         color: tpl.color,
-        roughness: 0.88,
-        envMapIntensity: 0.1,
+        roughness: 0.92,
+        envMapIntensity: 0.08,
+      })
+    );
+    box.castShadow = true;
+    g.add(box);
+    const tapeMat = makeMat(tier, { color: 0x8b6239, roughness: 0.48, metalness: 0.05 });
+    const topTape = new THREE.Mesh(new THREE.BoxGeometry(0.43, 0.015, 0.065), tapeMat);
+    topTape.position.y = 0.141;
+    g.add(topTape);
+    const sideTape = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.2, 0.065), tapeMat);
+    sideTape.position.set(0.212, 0.04, 0);
+    g.add(sideTape);
+    const sideTape2 = sideTape.clone();
+    sideTape2.position.x = -0.212;
+    g.add(sideTape2);
+    const label = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.09, 0.012),
+      makeMat(tier, { color: 0xf1f5f9, roughness: 0.85 })
+    );
+    label.position.set(0.06, 0.03, 0.181);
+    g.add(label);
+  } else if (kind === 'crate') {
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(0.5, 0.28, 0.4),
+      makeMat(tier, {
+        color: tpl.color,
+        roughness: 0.84,
+        envMapIntensity: 0.12,
         map: tex.woodAlbedo,
       })
     );
     m.castShadow = true;
     g.add(m);
     const strap = new THREE.Mesh(
-      new THREE.BoxGeometry(0.58, 0.05, 0.48),
-      makeMat(tier, { color: 0x262b33, roughness: 0.65, metalness: 0.2 })
+      new THREE.BoxGeometry(0.52, 0.045, 0.42),
+      makeMat(tier, { color: 0x334155, roughness: 0.62, metalness: 0.25 })
     );
     g.add(strap);
   } else if (kind === 'jerrycan') {
     const m = new THREE.Mesh(
-      new THREE.BoxGeometry(0.36, 0.16, 0.44),
-      makeMat(tier, { color: tpl.color, roughness: 0.55, metalness: 0.35 })
+      new THREE.BoxGeometry(0.24, 0.32, 0.32),
+      makeMat(tier, { color: tpl.color, roughness: 0.52, metalness: 0.32 })
     );
     m.castShadow = true;
     g.add(m);
     const handle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.04, 0.05),
-      makeMat(tier, { color: 0x2d4330, roughness: 0.6, metalness: 0.4 })
+      new THREE.BoxGeometry(0.05, 0.04, 0.18),
+      makeMat(tier, { color: 0x365339, roughness: 0.55, metalness: 0.35 })
     );
-    handle.position.set(0, 0.09, 0.16);
+    handle.position.set(0, 0.18, 0);
     g.add(handle);
     const cap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.032, 0.04, 8),
-      makeMat(tier, { color: 0xb91c1c, roughness: 0.5 })
+      new THREE.CylinderGeometry(0.028, 0.028, 0.045, 8),
+      makeMat(tier, { color: 0xdc2626, roughness: 0.45 })
     );
-    cap.position.set(-0.08, 0.09, 0.18);
+    cap.position.set(0, 0.18, 0.11);
     g.add(cap);
   } else if (kind === 'barrel') {
+    // Бочка стоит вертикально (высота 0.48 м, диаметр 0.34 м), хорошо читается в свете фар
     const m = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.21, 0.21, 0.52, 14),
-      makeMat(tier, { color: tpl.color, roughness: 0.48, metalness: 0.45 })
+      new THREE.CylinderGeometry(0.17, 0.17, 0.48, 14),
+      makeMat(tier, { color: tpl.color, roughness: 0.44, metalness: 0.38 })
     );
-    m.rotation.z = Math.PI / 2;
     m.castShadow = true;
     g.add(m);
+    const bandMat = makeMat(tier, { color: 0xe2e8f0, roughness: 0.4, metalness: 0.5 });
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.174, 0.174, 0.04, 14), bandMat);
+    band.position.y = 0.08;
+    g.add(band);
   } else {
     const frame = new THREE.Mesh(
-      new THREE.BoxGeometry(0.54, 0.34, 0.42),
-      makeMat(tier, { color: 0x242830, roughness: 0.65, metalness: 0.45 })
+      new THREE.BoxGeometry(0.46, 0.3, 0.36),
+      makeMat(tier, { color: 0x374151, roughness: 0.58, metalness: 0.42 })
     );
     frame.castShadow = true;
     g.add(frame);
     const tank = new THREE.Mesh(
-      new THREE.BoxGeometry(0.46, 0.16, 0.34),
-      makeMat(tier, { color: tpl.color, roughness: 0.45, metalness: 0.25 })
+      new THREE.BoxGeometry(0.38, 0.14, 0.28),
+      makeMat(tier, { color: tpl.color, roughness: 0.42, metalness: 0.2 })
     );
-    tank.position.y = 0.12;
+    tank.position.y = 0.11;
     g.add(tank);
   }
   return g;
@@ -515,7 +547,7 @@ export function buildCarRig(
     tailGate.position.set(0, bedY + wallH * 0.5 + 0.06, rearZ + 0.04);
     tailGate.castShadow = castShadows;
     bodyGroup.add(tailGate);
-    // Strapped expedition cargo load inside bed (spare tire + wooden supply crate + tarp roll)
+    // Запаска в кузове (динамические грузы добавляются через physics.rackCargo в cargoRackGroup)
     const bedSpare = new THREE.Mesh(
       track(new THREE.CylinderGeometry(spec.wheelRadius * 0.92, spec.wheelRadius * 0.92, spec.wheelWidth, 16)),
       track(makeMat(tier, { color: 0x1e2228, map: tex.tireAlbedo, roughness: 0.92 }))
@@ -523,14 +555,6 @@ export function buildCarRig(
     bedSpare.position.set(0.32, bedY + 0.24, bedFrontZ - 0.62);
     bedSpare.castShadow = castShadows;
     bodyGroup.add(bedSpare);
-    const crate1 = buildCargoMesh('crate', tier, tex);
-    crate1.scale.setScalar(1.85);
-    crate1.position.set(-0.42, bedY + 0.34, bedMidZ - 0.15);
-    bodyGroup.add(crate1);
-    const barrel1 = buildCargoMesh('barrel', tier, tex);
-    barrel1.scale.setScalar(1.6);
-    barrel1.position.set(0.55, bedY + 0.38, rearZ + 0.95);
-    bodyGroup.add(barrel1);
     // Closed rear wall of truck cab
     const cabBack = new THREE.Mesh(
       track(new THREE.BoxGeometry(W - 0.08, beltY - floorY + 0.04, 0.12)),
@@ -1564,6 +1588,8 @@ export function buildCarRig(
 
 export interface TrailerRig {
   root: THREE.Group;
+  cargoDeckGroup: THREE.Group;
+  deckTopY: number;
   wheelSpinGroups: THREE.Group[];
   dispose: () => void;
 }
@@ -1668,19 +1694,9 @@ export function buildTrailerRig(
     root.add(tl);
   }
 
-  // Timber & wooden crate + spare tire cargo inside trailer
-  const crateA = buildCargoMesh('crate', tier, tex);
-  crateA.scale.setScalar(1.5);
-  crateA.position.set(-0.36, deckY + 0.28, 0.35);
-  root.add(crateA);
-  const crateB = buildCargoMesh('barrel', tier, tex);
-  crateB.scale.setScalar(1.35);
-  crateB.position.set(0.45, deckY + 0.34, -0.78);
-  root.add(crateB);
-  const canA = buildCargoMesh('jerrycan', tier, tex);
-  canA.scale.setScalar(1.3);
-  canA.position.set(-0.48, deckY + 0.18, -0.92);
-  root.add(canA);
+  // Группа реального динамического груза на платформе прицепа (синхронизируется из physics.rackCargo)
+  const cargoDeckGroup = new THREE.Group();
+  root.add(cargoDeckGroup);
 
   // A-frame steel drawbar tongue reaching z = +2.65!
   for (const sx of [-1, 1]) {
@@ -1744,6 +1760,8 @@ export function buildTrailerRig(
 
   return {
     root,
+    cargoDeckGroup,
+    deckTopY: deckY + 0.06,
     wheelSpinGroups,
     dispose: () => {
       for (const d of disposables) d.dispose();

@@ -124,6 +124,10 @@ export interface MpCarState {
   trailerQw: number;
   /** Длины стоек подвески [FL, FR, RL, RR], м (необязательно для совместимости со старыми клиентами) */
   wheelSprings?: [number, number, number, number];
+  /** Кол-во закреплённых мест груза (0..15) для отображения у других игроков */
+  cargoCount?: number;
+  /** Индекс основного типа груза (0=crate, 1=jerrycan, 2=barrel, 3=generator) */
+  cargoKindIdx?: number;
   /** Монотонная метка времени отправителя (мс) */
   t: number;
 }
@@ -152,6 +156,8 @@ export interface MpCollisionPayload {
   pushB: number;
   impactSpeed: number;
   t: number;
+  /** ID игрока, чей клиент инициировал проверку столкновения (чтобы не дублировать ему импульс) */
+  reportedBy?: string;
 }
 
 export interface MpTrafficStats {
@@ -208,6 +214,14 @@ export type ClientToServerMsg =
   | {
       type: 'chat';
       text: string;
+    }
+  | {
+      type: 'collision:report';
+      targetId: string;
+      nx: number;
+      nz: number;
+      impactSpeed: number;
+      penetration: number;
     };
 
 export type ServerToClientMsg =
@@ -281,12 +295,15 @@ export type ServerToClientMsg =
 export type MpCompactState = number[];
 
 export function packCompactState(s: Omit<MpCarState, 'id'>, ageMs = 0): MpCompactState {
+  const cargoCount = Math.max(0, Math.min(15, Math.round(s.cargoCount ?? 0)));
+  const hasCargo = cargoCount > 0;
   const flags =
     (s.braking ? 1 : 0) |
     (s.reversing ? 2 : 0) |
     (s.chainsEquipped ? 4 : 0) |
     (s.trailerAttached ? 8 : 0) |
-    ((s.lightMode & 3) << 4);
+    ((s.lightMode & 3) << 4) |
+    (hasCargo ? 64 : 0);
   const sp = s.wheelSprings;
   const arr: number[] = [
     Math.round(s.x * 100),
@@ -322,6 +339,10 @@ export function packCompactState(s: Omit<MpCarState, 'id'>, ageMs = 0): MpCompac
       Math.round(s.trailerQw * 1000)
     );
   }
+  if (hasCargo) {
+    const kindBits = Math.max(0, Math.min(7, Math.round(s.cargoKindIdx ?? 0))) << 4;
+    arr.push(cargoCount | kindBits);
+  }
   return arr;
 }
 
@@ -347,11 +368,12 @@ export function unpackCompactState(
     qx /= qLen; qy /= qLen; qz /= qLen; qw /= qLen;
   }
 
-  const flags = Math.round(clampNum(arr[15], 0, 63, 0));
+  const flags = Math.round(clampNum(arr[15], 0, 127, 0));
   const braking = (flags & 1) !== 0;
   const reversing = (flags & 2) !== 0;
   const chainsEquipped = (flags & 4) !== 0;
   const trailerAttached = (flags & 8) !== 0;
+  const hasCargo = (flags & 64) !== 0;
   const lmRaw = (flags >> 4) & 3;
   const lightMode = (lmRaw >= 2 ? 2 : lmRaw >= 1 ? 1 : 0) as LightMode;
 
@@ -362,6 +384,7 @@ export function unpackCompactState(
   let trailerQy = 0;
   let trailerQz = 0;
   let trailerQw = 1;
+  let cargoIdx = 21;
   if (trailerAttached && arr.length >= 28) {
     trailerX = clampNum(arr[21], -300000, 2500000, arr[0] as number) * 0.01;
     trailerY = clampNum(arr[22], -8000, 40000, arr[1] as number) * 0.01;
@@ -376,6 +399,15 @@ export function unpackCompactState(
     } else {
       trailerQx /= tqLen; trailerQy /= tqLen; trailerQz /= tqLen; trailerQw /= tqLen;
     }
+    cargoIdx = 28;
+  }
+
+  let cargoCount = 0;
+  let cargoKindIdx = 0;
+  if (hasCargo && arr.length > cargoIdx) {
+    const packedCargo = Math.round(clampNum(arr[cargoIdx], 0, 127, 0));
+    cargoCount = packedCargo & 15;
+    cargoKindIdx = (packedCargo >> 4) & 7;
   }
 
   const ageMs = clampNum(arr[20], 0, 5000, 0);
@@ -415,6 +447,8 @@ export function unpackCompactState(
       clampNum(arr[18], 0, 1500, 330) * 0.001,
       clampNum(arr[19], 0, 1500, 330) * 0.001,
     ],
+    cargoCount,
+    cargoKindIdx,
     t: Math.max(0, serverTs - ageMs),
   };
 }
@@ -430,6 +464,7 @@ export function hasStateChanged(a: Omit<MpCarState, 'id'>, b: Omit<MpCarState, '
   if (Math.abs(a.steerAngle - b.steerAngle) > 0.02) return true;
   if (a.braking !== b.braking || a.reversing !== b.reversing || a.lightMode !== b.lightMode) return true;
   if (a.chainsEquipped !== b.chainsEquipped || a.trailerAttached !== b.trailerAttached || a.gear !== b.gear) return true;
+  if ((a.cargoCount ?? 0) !== (b.cargoCount ?? 0) || (a.cargoKindIdx ?? 0) !== (b.cargoKindIdx ?? 0)) return true;
   if (a.trailerAttached && (Math.abs(a.trailerX - b.trailerX) > 0.02 || Math.abs(a.trailerZ - b.trailerZ) > 0.02)) return true;
   return false;
 }

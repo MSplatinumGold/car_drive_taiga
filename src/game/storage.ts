@@ -258,27 +258,56 @@ export function sanitizeSaveObject(
       ? GRAPHICS_PRESETS[gSrc.preset]
       : fallback.graphics;
 
+  const rawActiveVehicle = parsed.activeVehicle as string | undefined;
+  const normalizedActive = rawActiveVehicle === 'zil131' ? 'ural4320' : rawActiveVehicle;
   const validVehicle: VehicleId =
-    parsed.activeVehicle === 'niva' ||
-    parsed.activeVehicle === 'zhiguli' ||
-    parsed.activeVehicle === 'uaz469' ||
-    parsed.activeVehicle === 'buhanka' ||
-    parsed.activeVehicle === 'zil131' ||
-    parsed.activeVehicle === 'kamaz4310'
-      ? parsed.activeVehicle
+    normalizedActive === 'bicycle' ||
+    normalizedActive === 'oka' ||
+    normalizedActive === 'zaz968m' ||
+    normalizedActive === 'zhiguli' ||
+    normalizedActive === 'vaz2109' ||
+    normalizedActive === 'vaz2104' ||
+    normalizedActive === 'niva' ||
+    normalizedActive === 'uaz469' ||
+    normalizedActive === 'buhanka' ||
+    normalizedActive === 'ural4320' ||
+    normalizedActive === 'kamaz4310'
+      ? normalizedActive
       : BETA_ONLY_ZHIGULI
         ? 'zhiguli'
         : 'niva';
+
+  const legacyUralSrc = (parsed.vehicles as Record<string, Partial<SaveState['vehicles'][VehicleId]>> | undefined)?.zil131;
+  const mergeUral = (): SaveState['vehicles'][VehicleId] => {
+    const existing = parsed.vehicles?.ural4320;
+    if (existing) return mergeVehicle('ural4320');
+    if (legacyUralSrc) {
+      const def = fallback.vehicles.ural4320;
+      return {
+        ...def,
+        color: sanitizeColor(legacyUralSrc.color, def.color),
+        owned: typeof legacyUralSrc.owned === 'boolean' ? legacyUralSrc.owned : def.owned,
+        xp: clampInt(legacyUralSrc.xp, 0, MAX_SAFE_XP, def.xp),
+        odometerKm: clampNum(legacyUralSrc.odometerKm, 0, 10_000_000, def.odometerKm),
+      };
+    }
+    return mergeVehicle('ural4320');
+  };
 
   return {
     schemaVersion: SAVE_SCHEMA_VERSION,
     activeVehicle: validVehicle,
     vehicles: {
-      niva: mergeVehicle('niva'),
+      bicycle: mergeVehicle('bicycle'),
+      oka: mergeVehicle('oka'),
+      zaz968m: mergeVehicle('zaz968m'),
       zhiguli: mergeVehicle('zhiguli'),
+      vaz2109: mergeVehicle('vaz2109'),
+      vaz2104: mergeVehicle('vaz2104'),
+      niva: mergeVehicle('niva'),
       uaz469: mergeVehicle('uaz469'),
       buhanka: mergeVehicle('buhanka'),
-      zil131: mergeVehicle('zil131'),
+      ural4320: mergeUral(),
       kamaz4310: mergeVehicle('kamaz4310'),
     },
     economy: sanitizeEconomy(parsed.economy, fallback.economy),

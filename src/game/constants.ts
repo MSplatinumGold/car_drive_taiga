@@ -19,6 +19,7 @@ import type {
   WorldLocation,
 } from './types';
 import { DEFAULT_WORLD_MODE } from './worldSchema';
+export { PLANNED_VEHICLE_ROSTER, VEHICLE_CATALOG } from './vehicleCatalog';
 
 export const GRAPHICS_PRESETS: Record<
   Exclude<GraphicsPresetId, 'custom'>,
@@ -154,27 +155,158 @@ export const SEASON_LABELS: Record<'winter' | 'thaw' | 'autumn', string> = {
 };
 
 export const VEHICLE_ORDER: VehicleId[] = [
-  'niva',
+  'bicycle',
+  'oka',
+  'zaz968m',
   'zhiguli',
+  'vaz2109',
+  'vaz2104',
+  'niva',
   'uaz469',
   'buhanka',
-  'zil131',
+  'ural4320',
   'kamaz4310',
 ];
 
-// Флаг беты: в обычном гараже показывается только Жигули 2105;
+// Флаг беты: в обычном гараже показываются велосипед и Жигули 2105;
 // остальные 5 машин остаются рабочими и доступны через админ-дебаг-панель (F3).
 export const BETA_ONLY_ZHIGULI = true;
 
 export const VISIBLE_VEHICLE_ORDER: VehicleId[] = BETA_ONLY_ZHIGULI
-  ? ['zhiguli']
+  ? ['bicycle', 'zhiguli']
   : VEHICLE_ORDER;
 
 export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
+  bicycle: {
+    id: 'bicycle',
+    name: 'Велосипед «Урал»',
+    subtitle: 'Дорожный · Подарок от Дяди Саши',
+    massKg: 92,
+    wheelBase: 1.08,
+    trackWidth: 0.0,
+    wheelRadius: 0.34,
+    wheelWidth: 0.045,
+    suspensionRest: 0.34,
+    suspensionTravel: 0.04,
+    springStiffness: 0,
+    compressionDamping: 0,
+    reboundDamping: 0,
+    antiRollStiffness: 0,
+    cgHeight: 0.72,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.56,
+    peakTorqueNm: 45,
+    idleRpm: 0,
+    redlineRpm: 120,
+    gearRatios: [0, 1],
+    finalDrive: 1,
+    lowRangeRatio: 1,
+    fuelCapacityL: 0,
+    baseGrip: 0.92,
+    bellyClearance: 0.28,
+    roofRackY: 0.74,
+    bodyLength: 1.76,
+    bodyWidth: 0.56,
+    bodyHeight: 1.06,
+    maxCargoSlots: 2,
+    isDiesel: false,
+    steeringResponse: 1.35,
+    brakeForceN: 440,
+    frontBrakeBias: 0.55,
+    hitchOffsetZ: -0.78,
+    aeroDragCoeff: 0.52,
+  },
+  oka: {
+    id: 'oka',
+    name: 'ВАЗ-1111 «Ока»',
+    subtitle: '0.65 л · Микрохэтч · Передний привод',
+    massKg: 635,
+    wheelBase: 2.18,
+    trackWidth: 1.32,
+    wheelRadius: 0.27,
+    wheelWidth: 0.145,
+    suspensionRest: 0.39,
+    suspensionTravel: 0.16,
+    springStiffness: 15800,
+    compressionDamping: 2500,
+    reboundDamping: 3800,
+    antiRollStiffness: 4900,
+    cgHeight: 0.52,
+    isAwd: false,
+    isFwd: true,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.64,
+    // Реальные ТТХ ВАЗ-1111 0.65 л: ~50 Н·м, 33 л.с., макс. ~120 км/ч
+    peakTorqueNm: 50,
+    idleRpm: 920,
+    redlineRpm: 5800,
+    gearRatios: [-3.7, 3.7, 2.06, 1.27, 0.9],
+    finalDrive: 4.54,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 30,
+    baseGrip: 0.96,
+    bellyClearance: 0.16,
+    roofRackY: 1.28,
+    bodyLength: 3.2,
+    bodyWidth: 1.42,
+    bodyHeight: 1.32,
+    maxCargoSlots: 4,
+    isDiesel: false,
+    steeringResponse: 1.15,
+    brakeForceN: 7600,
+    frontBrakeBias: 0.68,
+    aeroDragCoeff: 0.44,
+    hitchOffsetZ: -1.72,
+  },
+  zaz968m: {
+    id: 'zaz968m',
+    name: 'ЗАЗ-968М',
+    subtitle: '«Запорожец» · 1.2 л V4 · Заднемоторный',
+    massKg: 840,
+    wheelBase: 2.16,
+    trackWidth: 1.32,
+    wheelRadius: 0.295,
+    wheelWidth: 0.165,
+    suspensionRest: 0.42,
+    suspensionTravel: 0.19,
+    springStiffness: 18500,
+    compressionDamping: 2900,
+    reboundDamping: 4400,
+    antiRollStiffness: 5600,
+    cgHeight: 0.55,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.62,
+    // Реальные ТТХ МеМЗ-968Э: ~76 Н·м @ 2800-3000, 45 л.с., 4-ст. КПП
+    peakTorqueNm: 76,
+    idleRpm: 860,
+    redlineRpm: 4800,
+    gearRatios: [-3.53, 3.8, 2.12, 1.41, 0.96],
+    finalDrive: 4.125,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 40,
+    baseGrip: 0.99,
+    bellyClearance: 0.19,
+    roofRackY: 1.26,
+    bodyLength: 3.76,
+    bodyWidth: 1.54,
+    bodyHeight: 1.3,
+    maxCargoSlots: 4,
+    isDiesel: false,
+    steeringResponse: 1.02,
+    brakeForceN: 9200,
+    frontBrakeBias: 0.6,
+    aeroDragCoeff: 0.46,
+    hitchOffsetZ: -1.98,
+  },
   niva: {
     id: 'niva',
     name: 'Нива 4×4',
-    subtitle: 'ВАЗ-2121 · Лёгкий раллийный 4×4',
+    subtitle: 'ВАЗ-2121 · 1.6 л · Лёгкий 4×4',
     massKg: 1210,
     wheelBase: 2.28,
     trackWidth: 1.52,
@@ -183,33 +315,34 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     suspensionRest: 0.56,
     suspensionTravel: 0.27,
     springStiffness: 27500,
-    compressionDamping: 2900,
-    reboundDamping: 4200,
-    antiRollStiffness: 9200,
-    cgHeight: 0.72,
+    compressionDamping: 3500,
+    reboundDamping: 5200,
+    antiRollStiffness: 8800,
+    cgHeight: 0.68,
     isAwd: true,
     hasLowRange: true,
     hasDiffLock: true,
-    maxSteerAngle: 0.64,
-    peakTorqueNm: 455,
-    idleRpm: 920,
-    redlineRpm: 6900,
-    gearRatios: [-3.1, 3.35, 1.95, 1.28, 0.94, 0.72],
-    finalDrive: 3.45,
+    maxSteerAngle: 0.62,
+    // Реальные ТТХ ВАЗ-2121 1.6 л: ~122–126 Н·м, ~76 л.с., 0-100 ~19 с, макс. ~132 км/ч
+    peakTorqueNm: 124,
+    idleRpm: 880,
+    redlineRpm: 5800,
+    gearRatios: [-3.53, 3.67, 2.1, 1.36, 1.0, 0.82],
+    finalDrive: 4.1,
     lowRangeRatio: 2.13,
     fuelCapacityL: 42,
-    baseGrip: 1.15,
-    bellyClearance: 0.26,
+    baseGrip: 1.08,
+    bellyClearance: 0.24,
     roofRackY: 1.58,
     bodyLength: 3.74,
     bodyWidth: 1.68,
     bodyHeight: 1.5,
     maxCargoSlots: 6,
     isDiesel: false,
-    steeringResponse: 1.22,
-    brakeForceN: 17500,
+    steeringResponse: 1.08,
+    brakeForceN: 12800,
     frontBrakeBias: 0.62,
-    aeroDragCoeff: 0.12,
+    aeroDragCoeff: 0.62,
     hitchOffsetZ: -2.02,
   },
   zhiguli: {
@@ -255,11 +388,96 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     aeroDragCoeff: 0.48,
     hitchOffsetZ: -2.18,
   },
+  vaz2109: {
+    id: 'vaz2109',
+    name: 'ВАЗ-2109 «Девятка»',
+    subtitle: '1.5 л · Хэтчбек · Передний привод',
+    massKg: 915,
+    wheelBase: 2.46,
+    trackWidth: 1.48,
+    wheelRadius: 0.305,
+    wheelWidth: 0.185,
+    suspensionRest: 0.43,
+    suspensionTravel: 0.19,
+    springStiffness: 20500,
+    compressionDamping: 3300,
+    reboundDamping: 5000,
+    antiRollStiffness: 6900,
+    cgHeight: 0.53,
+    isAwd: false,
+    isFwd: true,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.6,
+    // Реальные ТТХ ВАЗ-2109 1.5 л: ~106 Н·м @ 3500, 68 л.с., 5-ст. КПП
+    peakTorqueNm: 106,
+    idleRpm: 860,
+    redlineRpm: 6000,
+    gearRatios: [-3.53, 3.636, 1.95, 1.357, 0.941, 0.784],
+    finalDrive: 3.94,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 43,
+    baseGrip: 1.02,
+    bellyClearance: 0.165,
+    roofRackY: 1.28,
+    bodyLength: 4.01,
+    bodyWidth: 1.65,
+    bodyHeight: 1.3,
+    maxCargoSlots: 5,
+    isDiesel: false,
+    steeringResponse: 1.08,
+    brakeForceN: 11200,
+    frontBrakeBias: 0.69,
+    aeroDragCoeff: 0.42,
+    hitchOffsetZ: -2.1,
+  },
+  vaz2104: {
+    id: 'vaz2104',
+    name: 'ВАЗ-2104 «Четвёрка»',
+    subtitle: '1.5 л · Универсал · Задний привод',
+    massKg: 1020,
+    wheelBase: 2.42,
+    trackWidth: 1.48,
+    wheelRadius: 0.31,
+    wheelWidth: 0.19,
+    suspensionRest: 0.45,
+    suspensionTravel: 0.21,
+    springStiffness: 22800,
+    compressionDamping: 3550,
+    reboundDamping: 5400,
+    antiRollStiffness: 7100,
+    cgHeight: 0.59,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.6,
+    // Реальные ТТХ ВАЗ-21043 1.5 л: ~104 Н·м @ 3400, 72 л.с., усиленные пружины под груз
+    peakTorqueNm: 104,
+    idleRpm: 880,
+    redlineRpm: 6000,
+    gearRatios: [-3.53, 3.667, 2.1, 1.361, 1.0, 0.82],
+    finalDrive: 4.1,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 45,
+    baseGrip: 1.0,
+    bellyClearance: 0.175,
+    roofRackY: 1.36,
+    bodyLength: 4.12,
+    bodyWidth: 1.62,
+    bodyHeight: 1.34,
+    maxCargoSlots: 6,
+    isDiesel: false,
+    steeringResponse: 0.96,
+    brakeForceN: 11400,
+    frontBrakeBias: 0.65,
+    aeroDragCoeff: 0.5,
+    hitchOffsetZ: -2.18,
+  },
   uaz469: {
     id: 'uaz469',
     name: 'УАЗ-469 «Козлик»',
-    subtitle: 'Армейский вездеход · Жёсткий 4×4',
-    massKg: 1580,
+    subtitle: '2.45 л · Армейский вездеход 4×4',
+    massKg: 1650,
     wheelBase: 2.38,
     trackWidth: 1.58,
     wheelRadius: 0.41,
@@ -267,145 +485,149 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     suspensionRest: 0.6,
     suspensionTravel: 0.3,
     springStiffness: 35000,
-    compressionDamping: 3800,
-    reboundDamping: 5600,
-    antiRollStiffness: 10800,
-    cgHeight: 0.8,
+    compressionDamping: 4400,
+    reboundDamping: 6500,
+    antiRollStiffness: 10200,
+    cgHeight: 0.78,
     isAwd: true,
     hasLowRange: true,
     hasDiffLock: true,
-    maxSteerAngle: 0.6,
-    peakTorqueNm: 575,
-    idleRpm: 800,
-    redlineRpm: 6000,
-    gearRatios: [-3.4, 3.45, 2.08, 1.34, 0.95, 0.74],
-    finalDrive: 3.65,
-    lowRangeRatio: 2.2,
+    maxSteerAngle: 0.58,
+    // Реальные ТТХ ЗМЗ-451/УМЗ-414: ~167 Н·м, ~75 л.с., макс. ~100–110 км/ч
+    peakTorqueNm: 167,
+    idleRpm: 750,
+    redlineRpm: 4800,
+    gearRatios: [-3.9, 3.78, 2.6, 1.55, 1.0],
+    finalDrive: 4.625,
+    lowRangeRatio: 1.94,
     fuelCapacityL: 78,
-    baseGrip: 1.18,
-    bellyClearance: 0.3,
+    baseGrip: 1.1,
+    bellyClearance: 0.28,
     roofRackY: 1.72,
     bodyLength: 4.02,
     bodyWidth: 1.78,
     bodyHeight: 1.68,
     maxCargoSlots: 6,
     isDiesel: false,
-    steeringResponse: 1.02,
-    brakeForceN: 21000,
+    steeringResponse: 0.9,
+    brakeForceN: 14500,
     frontBrakeBias: 0.6,
-    aeroDragCoeff: 0.15,
+    aeroDragCoeff: 0.82,
     hitchOffsetZ: -2.15,
   },
   buhanka: {
     id: 'buhanka',
     name: 'УАЗ «Буханка»',
-    subtitle: 'УАЗ-452 · Экспедиционный 4×4 фургон',
-    massKg: 1790,
+    subtitle: 'УАЗ-452 · 2.7 л · Экспедиционный 4×4',
+    massKg: 2150,
     wheelBase: 2.3,
     trackWidth: 1.62,
     wheelRadius: 0.4,
     wheelWidth: 0.24,
     suspensionRest: 0.58,
     suspensionTravel: 0.28,
-    springStiffness: 36500,
-    compressionDamping: 3900,
-    reboundDamping: 5800,
+    springStiffness: 41000,
+    compressionDamping: 5200,
+    reboundDamping: 7600,
     antiRollStiffness: 11800,
-    cgHeight: 0.92,
+    cgHeight: 0.88,
     isAwd: true,
     hasLowRange: true,
     hasDiffLock: true,
-    maxSteerAngle: 0.58,
-    peakTorqueNm: 615,
-    idleRpm: 780,
-    redlineRpm: 5800,
-    gearRatios: [-3.4, 3.45, 2.08, 1.34, 0.95, 0.74],
-    finalDrive: 3.7,
-    lowRangeRatio: 2.25,
+    maxSteerAngle: 0.56,
+    // Реальные ТТХ УАЗ-452/3741: ~186 Н·м, ~84 л.с., макс. ~95–105 км/ч
+    peakTorqueNm: 186,
+    idleRpm: 750,
+    redlineRpm: 4700,
+    gearRatios: [-3.9, 3.78, 2.6, 1.55, 1.0],
+    finalDrive: 4.625,
+    lowRangeRatio: 1.94,
     fuelCapacityL: 86,
-    baseGrip: 1.14,
-    bellyClearance: 0.27,
+    baseGrip: 1.08,
+    bellyClearance: 0.26,
     roofRackY: 1.88,
     bodyLength: 4.36,
     bodyWidth: 1.94,
     bodyHeight: 1.92,
     maxCargoSlots: 8,
     isDiesel: false,
-    steeringResponse: 0.92,
-    brakeForceN: 23000,
+    steeringResponse: 0.84,
+    brakeForceN: 17500,
     frontBrakeBias: 0.58,
-    aeroDragCoeff: 0.17,
+    aeroDragCoeff: 0.96,
     hitchOffsetZ: -2.32,
   },
-  zil131: {
-    id: 'zil131',
-    name: 'ЗИЛ-131',
-    subtitle: 'Армейский бортовой грузовик · Тяжёлый 6×6',
-    massKg: 4350,
-    wheelBase: 3.35,
-    trackWidth: 1.88,
-    wheelRadius: 0.54,
-    wheelWidth: 0.31,
-    suspensionRest: 0.72,
-    suspensionTravel: 0.33,
-    springStiffness: 86000,
-    compressionDamping: 9200,
-    reboundDamping: 13200,
-    antiRollStiffness: 28000,
-    cgHeight: 1.08,
+  ural4320: {
+    id: 'ural4320',
+    name: 'Урал-4320',
+    subtitle: 'ЯМЗ-236 дизель · Таёжный 6×6',
+    massKg: 8050,
+    wheelBase: 3.52,
+    trackWidth: 2.0,
+    wheelRadius: 0.58,
+    wheelWidth: 0.34,
+    suspensionRest: 0.78,
+    suspensionTravel: 0.36,
+    springStiffness: 118000,
+    compressionDamping: 14800,
+    reboundDamping: 21000,
+    antiRollStiffness: 34000,
+    cgHeight: 1.12,
     isAwd: true,
     hasLowRange: true,
     hasDiffLock: true,
-    maxSteerAngle: 0.54,
-    peakTorqueNm: 1780,
-    idleRpm: 620,
-    redlineRpm: 4400,
-    gearRatios: [-4.6, 4.6, 2.65, 1.62, 1.04, 0.74],
-    finalDrive: 3.15,
+    maxSteerAngle: 0.52,
+    // Реальные ТТХ Урал-4320 (ЯМЗ-236 180 л.с.): ~667 Н·м @ 1250-1450 об/мин, макс. ~82 км/ч
+    peakTorqueNm: 667,
+    idleRpm: 600,
+    redlineRpm: 2400,
+    gearRatios: [-5.62, 5.26, 2.9, 1.78, 1.0, 0.72],
+    finalDrive: 5.6,
     lowRangeRatio: 2.15,
-    fuelCapacityL: 170,
-    baseGrip: 1.2,
-    bellyClearance: 0.36,
-    roofRackY: 2.15,
-    bodyLength: 6.1,
-    bodyWidth: 2.34,
-    bodyHeight: 2.25,
+    fuelCapacityL: 300,
+    baseGrip: 1.16,
+    bellyClearance: 0.4,
+    roofRackY: 2.24,
+    bodyLength: 7.36,
+    bodyWidth: 2.48,
+    bodyHeight: 2.4,
     maxCargoSlots: 12,
     isDiesel: true,
-    steeringResponse: 0.74,
-    brakeForceN: 52000,
+    steeringResponse: 0.68,
+    brakeForceN: 58000,
     frontBrakeBias: 0.55,
-    aeroDragCoeff: 0.21,
-    hitchOffsetZ: -3.28,
+    aeroDragCoeff: 1.65,
+    hitchOffsetZ: -3.5,
   },
   kamaz4310: {
     id: 'kamaz4310',
     name: 'КамАЗ-4310',
-    subtitle: 'Экспедиционный турбодизель · Гигант тайги',
-    massKg: 5450,
+    subtitle: 'Дизель КамАЗ-740 · Тяжёлый 6×6',
+    massKg: 8400,
     wheelBase: 3.62,
     trackWidth: 2.02,
     wheelRadius: 0.58,
     wheelWidth: 0.35,
     suspensionRest: 0.78,
     suspensionTravel: 0.36,
-    springStiffness: 108000,
-    compressionDamping: 11800,
-    reboundDamping: 16800,
-    antiRollStiffness: 35000,
+    springStiffness: 132000,
+    compressionDamping: 16200,
+    reboundDamping: 23000,
+    antiRollStiffness: 38000,
     cgHeight: 1.18,
     isAwd: true,
     hasLowRange: true,
     hasDiffLock: true,
     maxSteerAngle: 0.52,
-    peakTorqueNm: 2450,
-    idleRpm: 580,
-    redlineRpm: 4100,
-    gearRatios: [-4.8, 4.8, 2.75, 1.65, 1.02, 0.68],
-    finalDrive: 2.9,
-    lowRangeRatio: 2.05,
-    fuelCapacityL: 250,
-    baseGrip: 1.24,
+    // Реальные ТТХ КамАЗ-4310 (740.10 210 л.с.): ~785 Н·м, макс. ~85 км/ч
+    peakTorqueNm: 785,
+    idleRpm: 600,
+    redlineRpm: 2600,
+    gearRatios: [-6.33, 5.62, 3.16, 2.04, 1.38, 1.0, 0.78],
+    finalDrive: 6.1,
+    lowRangeRatio: 1.69,
+    fuelCapacityL: 320,
+    baseGrip: 1.18,
     bellyClearance: 0.42,
     roofRackY: 2.42,
     bodyLength: 6.65,
@@ -413,10 +635,10 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     bodyHeight: 2.55,
     maxCargoSlots: 14,
     isDiesel: true,
-    steeringResponse: 0.7,
-    brakeForceN: 64000,
+    steeringResponse: 0.65,
+    brakeForceN: 68000,
     frontBrakeBias: 0.56,
-    aeroDragCoeff: 0.23,
+    aeroDragCoeff: 1.72,
     hitchOffsetZ: -3.55,
   },
 };
@@ -792,6 +1014,31 @@ export const TRAILER_CARGO_LIMIT: CargoZoneLimit = {
 };
 
 export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
+  bicycle: {
+    maxPayloadKg: 30,
+    hardOverloadMult: 1.2,
+    zones: {
+      roof: { maxSlots: 2, maxWeightKg: 30, maxSize: 'small' },
+    },
+  },
+  oka: {
+    maxPayloadKg: 180,
+    hardOverloadMult: 1.3,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 70, maxSize: 'small' },
+      trunk: { maxSlots: 2, maxWeightKg: 80, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 40, maxSize: 'small' },
+    },
+  },
+  zaz968m: {
+    maxPayloadKg: 210,
+    hardOverloadMult: 1.3,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 80, maxSize: 'medium' },
+      trunk: { maxSlots: 2, maxWeightKg: 95, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 45, maxSize: 'small' },
+    },
+  },
   zhiguli: {
     maxPayloadKg: 260,
     hardOverloadMult: 1.35,
@@ -799,6 +1046,24 @@ export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
       cabin_seat: { maxSlots: 2, maxWeightKg: 90, maxSize: 'medium' },
       trunk: { maxSlots: 3, maxWeightKg: 140, maxSize: 'medium', enclosed: true },
       roof: { maxSlots: 2, maxWeightKg: 55, maxSize: 'medium' },
+    },
+  },
+  vaz2109: {
+    maxPayloadKg: 280,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 95, maxSize: 'medium' },
+      trunk: { maxSlots: 3, maxWeightKg: 155, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 55, maxSize: 'medium' },
+    },
+  },
+  vaz2104: {
+    maxPayloadKg: 390,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 100, maxSize: 'medium' },
+      trunk: { maxSlots: 4, maxWeightKg: 240, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 3, maxWeightKg: 70, maxSize: 'medium' },
     },
   },
   niva: {
@@ -828,12 +1093,12 @@ export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
       roof: { maxSlots: 4, maxWeightKg: 110, maxSize: 'medium' },
     },
   },
-  zil131: {
-    maxPayloadKg: 3400,
+  ural4320: {
+    maxPayloadKg: 5000,
     hardOverloadMult: 1.35,
     zones: {
-      cabin_seat: { maxSlots: 1, maxWeightKg: 60, maxSize: 'medium' },
-      bed: { maxSlots: 9, maxWeightKg: 3300, maxSize: 'large' },
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+      bed: { maxSlots: 10, maxWeightKg: 4900, maxSize: 'large' },
     },
   },
   kamaz4310: {
@@ -883,7 +1148,8 @@ export function getDefaultCargoZonesForVehicle(
   vehicleId: VehicleId,
   trailerAttached: boolean
 ): CargoMountZone[] {
-  const isTruck = vehicleId === 'zil131' || vehicleId === 'kamaz4310';
+  if (vehicleId === 'bicycle') return ['roof'];
+  const isTruck = vehicleId === 'ural4320' || vehicleId === 'kamaz4310';
   const base: CargoMountZone[] = isTruck
     ? ['bed', 'cabin_seat']
     // Сначала видимые места (салон и крыша), закрытый багажник — для переполнения.
@@ -898,20 +1164,84 @@ export function getCargoZoneLocalOffset(
   slotIndex: number,
   hasRoofbox = false
 ): CargoMountOffset {
+  if (spec.id === 'bicycle') {
+    // Задний стальной багажник велосипеда: до 2 коробок (стопкой, без торчащих краёв)
+    const stackIdx = Math.max(0, Math.min(1, slotIndex));
+    return {
+      x: 0,
+      y: 0.855 + stackIdx * 0.24,
+      z: -0.54,
+      cgFactor: 0.72,
+      latchMult: 1.45,
+      damageMult: 0.85,
+      visible: true,
+    };
+  }
   const isKamaz = spec.id === 'kamaz4310';
-  const isZil = spec.id === 'zil131';
-  const isTruck = isKamaz || isZil;
+  const isUral = spec.id === 'ural4320';
+  const isTruck = isKamaz || isUral;
   const isBuhanka = spec.id === 'buhanka';
   const isNiva = spec.id === 'niva';
   const isUaz = spec.id === 'uaz469';
 
-  // Точные базовые координаты из carBuilder.ts (lines 265-273, 622-641, 1074-1095).
-  const floorY = isKamaz ? 0.14 : isZil ? 0.1 : 0.04;
-  const roofY = isKamaz ? 2.34 : isZil ? 1.98 : isBuhanka ? 1.72 : isUaz ? 1.56 : isNiva ? 1.38 : 1.18;
-  const roofFrontZ = isKamaz ? 2.86 : isZil ? 1.36 : isBuhanka ? 1.74 : isUaz ? 0.44 : isNiva ? 0.24 : 0.24;
-  const roofRearZ = isKamaz ? 1.24 : isZil ? 0.16 : isBuhanka ? -1.96 : isUaz ? -1.78 : isNiva ? -1.56 : -0.96;
+  const isOka = spec.id === 'oka';
+  const isZaz = spec.id === 'zaz968m';
+  const isVaz2109 = spec.id === 'vaz2109';
+  const isVaz2104 = spec.id === 'vaz2104';
+
+  // Точные базовые координаты из carBuilder.ts.
+  const floorY = isKamaz ? 0.14 : isUral ? 0.12 : 0.04;
+  const roofY = isKamaz
+    ? 2.34
+    : isUral
+      ? 2.02
+      : isBuhanka
+        ? 1.72
+        : isUaz
+          ? 1.56
+          : isNiva
+            ? 1.38
+            : isVaz2104
+              ? 1.24
+              : isOka
+                ? 1.2
+                : 1.18;
+  const roofFrontZ = isKamaz
+    ? 2.86
+    : isUral
+      ? 1.38
+      : isBuhanka
+        ? 1.74
+        : isUaz
+          ? 0.44
+          : isNiva
+            ? 0.24
+            : isOka
+              ? 0.16
+              : isVaz2109
+                ? 0.22
+                : 0.24;
+  const roofRearZ = isKamaz
+    ? 1.24
+    : isUral
+      ? 0.16
+      : isBuhanka
+        ? -1.96
+        : isUaz
+          ? -1.78
+          : isNiva
+            ? -1.56
+            : isVaz2104
+              ? -1.76
+              : isOka
+                ? -1.32
+                : isVaz2109
+                  ? -1.42
+                  : isZaz
+                    ? -0.82
+                    : -0.96;
   const roofMidZ = (roofFrontZ + roofRearZ) * 0.5;
-  const seatBaseZ = isKamaz ? 1.98 : isZil ? 0.56 : isBuhanka ? 1.18 : -0.08;
+  const seatBaseZ = isKamaz ? 1.98 : isUral ? 0.56 : isBuhanka ? 1.18 : isOka ? -0.14 : -0.08;
   const rackSurfaceY = roofY + 0.095; // верх поперечин багажника
 
   const limit = getZoneLimit(spec.id, zone);
@@ -1102,8 +1432,8 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
     },
     snowCoat: 0.08,
     tuning: { ...DEFAULT_TUNING },
-    // Жигули открыты как стартовый тестовый транспорт до шага 21 (велосипед).
-    owned: id === 'zhiguli' || !BETA_ONLY_ZHIGULI,
+    // Велосипед и Жигули открыты как стартовый тестовый транспорт (до шага 22).
+    owned: id === 'bicycle' || id === 'zhiguli' || !BETA_ONLY_ZHIGULI,
     xp: 0,
     odometerKm: 0,
     fuelL: VEHICLE_SPECS[id].fuelCapacityL,
@@ -1116,11 +1446,16 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
     schemaVersion: SAVE_SCHEMA_VERSION,
     activeVehicle: BETA_ONLY_ZHIGULI ? 'zhiguli' : 'niva',
     vehicles: {
-      niva: defaultVehicle('niva', '#234232'),
+      bicycle: defaultVehicle('bicycle', '#1e5f74'),
+      oka: defaultVehicle('oka', '#d97706'),
+      zaz968m: defaultVehicle('zaz968m', '#3b82f6'),
       zhiguli: defaultVehicle('zhiguli', '#7f1d22'),
+      vaz2109: defaultVehicle('vaz2109', '#475569'),
+      vaz2104: defaultVehicle('vaz2104', '#0f766e'),
+      niva: defaultVehicle('niva', '#234232'),
       uaz469: defaultVehicle('uaz469', '#465239'),
       buhanka: defaultVehicle('buhanka', '#24527a'),
-      zil131: defaultVehicle('zil131', '#465239'),
+      ural4320: defaultVehicle('ural4320', '#465239'),
       kamaz4310: defaultVehicle('kamaz4310', '#c84b24'),
     },
     economy: {

@@ -6,7 +6,13 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { TaigaAudioEngine } from './audio';
+import { BikePhysics } from './bikePhysics';
 import { buildCarRig, buildTrailerRig, CarRig, createCargoObject, TrailerRig } from './carBuilder';
+import {
+  buildCharacterRig,
+  getDriverSeatLocalPos,
+  type CharacterRig,
+} from './characterBuilder';
 import {
   CARGO_KIND_ORDER,
   CARGO_TEMPLATES,
@@ -30,6 +36,7 @@ import {
   STARTING_MONEY_RUB,
   TOW_TRUCK_COST_RUB,
   UPGRADE_CATALOG,
+  VEHICLE_CATALOG,
   VEHICLE_ORDER,
   VEHICLE_SPECS,
   WORLD_LOCATIONS,
@@ -50,6 +57,7 @@ import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import type {
   AudioSettings,
   CameraMode,
+  CharacterAppearance,
   DebugErrorEntry,
   DebugSnapshot,
   GamePhase,
@@ -71,6 +79,7 @@ import type {
   TouchInputState,
   UpgradeId,
   VehicleId,
+  VehicleLiveryId,
   VehicleTuning,
   WeatherType,
 } from './types';
@@ -101,6 +110,9 @@ import { RemoteCarsSystem } from './remoteCars';
 import {
   MP_COLLISION_COOLDOWN_MS,
   resolveCarPairCollision,
+  sanitizeCharacterProfile,
+  sanitizeColor,
+  sanitizeHatKind,
   sanitizeNickname,
 } from '../shared/multiplayerProtocol';
 
@@ -303,8 +315,10 @@ export class TaigaGameEngine {
   private env: EnvironmentBundle;
   private snow: SnowEffectsSystem;
   private carRig: CarRig;
+  private driverRig: CharacterRig;
   private trailerRig: TrailerRig;
   private physics: VehiclePhysics;
+  private bikePhysics: BikePhysics;
   private audio = new TaigaAudioEngine();
   private mpClient: MultiplayerClient;
   private remoteCars: RemoteCarsSystem;
@@ -582,7 +596,9 @@ export class TaigaGameEngine {
 
     const owned = this.save.vehicles[this.save.activeVehicle];
     this.physics.loadVehicle(this.save.activeVehicle, owned, false);
-    this.physics.setTrailerAttached(this.save.trailerAttached);
+    this.bikePhysics = new BikePhysics(this.world);
+    this.syncBikeFromPhysics();
+    this.physics.setTrailerAttached(this.save.activeVehicle === 'bicycle' ? false : this.save.trailerAttached);
 
     this.remoteCars = new RemoteCarsSystem(
       this.save.graphics.materialTier,
@@ -657,6 +673,7 @@ export class TaigaGameEngine {
       this.textures,
       castShad
     );
+    this.driverRig = this.mountDriverRig(this.save.activeVehicle);
     this.scene.add(this.carRig.root);
 
     this.trailerRig = buildTrailerRig(this.save.graphics.materialTier, this.textures, castShad);
@@ -1097,6 +1114,7 @@ export class TaigaGameEngine {
     cw.resetOriginForWorldPos(920, 0);
     this.world = cw;
     this.physics.setWorld(cw);
+    this.bikePhysics.setWorld(cw);
     this.env.group.visible = false;
     cs.group.visible = true;
     cp.group.visible = true;
@@ -1110,6 +1128,7 @@ export class TaigaGameEngine {
     cc.updateGraphics(this.save.graphics);
     const sp = cw.getDefaultSpawn();
     this.physics.resetAt(sp.x, sp.z, sp.headingRad);
+    this.syncBikeFromPhysics();
     this.snow.clearTracks();
     cs.syncPositions(cw.origin);
     cs.primeAround(this.physics.pos.x, this.physics.pos.z);
@@ -1126,6 +1145,7 @@ export class TaigaGameEngine {
   private activatePolygonWorld(notify: boolean): void {
     this.world = this.taigaWorld;
     this.physics.setWorld(this.taigaWorld);
+    this.bikePhysics.setWorld(this.taigaWorld);
     this.env.group.visible = true;
     if (this.chunkStreamer) {
       this.chunkStreamer.group.visible = false;
@@ -1138,6 +1158,7 @@ export class TaigaGameEngine {
     }
     const sp = this.taigaWorld.getDefaultSpawn();
     this.physics.resetAt(sp.x, sp.z, sp.headingRad);
+    this.syncBikeFromPhysics();
     this.snow.clearTracks();
     this.snapCameraNearCar();
     if (notify) {
@@ -1209,6 +1230,10 @@ export class TaigaGameEngine {
   }
 
   public toggleTrailer(): void {
+    if (this.save.activeVehicle === 'bicycle') {
+      this.showToast('К велосипеду нельзя прицепить прицеп', 'warn');
+      return;
+    }
     const next = !this.physics.trailerAttached;
     this.physics.setTrailerAttached(next);
     this.save.trailerAttached = next;
@@ -1468,6 +1493,10 @@ export class TaigaGameEngine {
   }
 
   public refuelVehicle(): void {
+    if (this.save.activeVehicle === 'bicycle') {
+      this.showToast('Велосипед не требует топлива', 'info');
+      return;
+    }
     const vState = this.save.vehicles[this.save.activeVehicle];
     const cap = this.physics.getFuelCapacityL();
     const missing = Math.max(0, cap - vState.fuelL);
@@ -1504,6 +1533,10 @@ export class TaigaGameEngine {
   }
 
   public repairPart(part: keyof typeof REPAIR_FULL_COST_RUB): void {
+    if (this.save.activeVehicle === 'bicycle') {
+      this.showToast('Велосипед не требует ремонта в СТО', 'info');
+      return;
+    }
     const vState = this.save.vehicles[this.save.activeVehicle];
     const cost = calcPartRepairCostRub(part, vState.wear[part]);
     if (cost <= 0) {
@@ -1525,6 +1558,10 @@ export class TaigaGameEngine {
   }
 
   public repairAll(): void {
+    if (this.save.activeVehicle === 'bicycle') {
+      this.showToast('Велосипед не требует ремонта в СТО', 'info');
+      return;
+    }
     const vState = this.save.vehicles[this.save.activeVehicle];
     const parts: (keyof typeof REPAIR_FULL_COST_RUB)[] = ['engine', 'suspension', 'brakes', 'tires'];
     let total = 0;
@@ -1771,12 +1808,16 @@ export class TaigaGameEngine {
 
   public claimTutorialBike(): void {
     this.save.economy.giftedBikeReceived = true;
+    this.save.vehicles.bicycle.owned = true;
     this.save.economy.tutorialStage = getNextTutorialStage(
       this.save.economy.tutorialStage,
       'claim_bike'
     );
+    if (this.save.activeVehicle !== 'bicycle') {
+      this.switchVehicle('bicycle');
+    }
     this.audio.playClick(true);
-    this.showToast('Подарочный велосипед записан за вами! Теперь возьмите первый заказ (Z)', 'good');
+    this.showToast('Подарочный велосипед «Урал» ваш! Возьмите первый заказ (Z)', 'good');
     this.persistAndNotify();
   }
 
@@ -2039,6 +2080,7 @@ export class TaigaGameEngine {
     }
     const loc = getLocationById(id);
     this.physics.resetAt(loc.x, loc.z + (id === 'sawmill' ? 7 : 6), 0);
+    this.syncBikeFromPhysics();
     this.audio.playClick(true);
     this.showToast(`Перемещение: ${loc.name}`, 'good');
     this.phase = 'playing';
@@ -2049,6 +2091,7 @@ export class TaigaGameEngine {
     if (this.corridorWorld && this.world === this.corridorWorld) {
       const local = this.corridorWorld.resetOriginForWorldPos(x, z);
       this.physics.resetAt(local.localX, local.localZ, Math.PI * 0.5);
+      this.syncBikeFromPhysics();
       this.snow.clearTracks();
       this.chunkStreamer?.syncPositions(this.corridorWorld.origin);
       this.chunkStreamer?.primeAround(this.physics.pos.x, this.physics.pos.z);
@@ -2064,6 +2107,7 @@ export class TaigaGameEngine {
       return;
     }
     this.physics.resetAt(x, z, 0);
+    this.syncBikeFromPhysics();
     this.audio.playClick(true);
     this.showToast(`Телепорт: ${Math.round(x)}, ${Math.round(z)}`, 'info');
     this.phase = 'playing';
@@ -2297,7 +2341,8 @@ export class TaigaGameEngine {
     const prevWorldMode = this.save.worldMode;
     this.save = res.state;
     this.physics.loadVehicle(this.save.activeVehicle, this.save.vehicles[this.save.activeVehicle], true);
-    this.physics.setTrailerAttached(this.save.trailerAttached);
+    this.syncBikeFromPhysics();
+    this.physics.setTrailerAttached(this.save.activeVehicle === 'bicycle' ? false : this.save.trailerAttached);
     this.rebuildCarRig();
     this.applyGraphicsSettings(this.save.graphics);
     this.audio.setSettings(this.save.audio);
@@ -2313,14 +2358,33 @@ export class TaigaGameEngine {
   // --- Free Sandbox Garage & Tuning (Everything is FREE!) ---
   public switchVehicle(id: VehicleId): void {
     if (this.save.activeVehicle === id) return;
+    if (id === 'bicycle' && this.physics.trailerAttached) {
+      this.physics.setTrailerAttached(false);
+      this.save.trailerAttached = false;
+      this.trailerRig.root.visible = false;
+    }
     this.save.activeVehicle = id;
     const owned = this.save.vehicles[id];
     this.physics.loadVehicle(id, owned, true);
+    if (id === 'bicycle') {
+      this.syncBikeFromPhysics();
+    }
     this.rebuildCarRig();
     this.audio.playClick(true);
-    this.showToast(`Выбрана: ${VEHICLE_SPECS[id].name}`, 'good');
+    this.showToast(`Выбрано: ${VEHICLE_SPECS[id].name}`, 'good');
     this.persistAndNotify();
     this.syncMpProfile();
+  }
+
+  private syncBikeFromPhysics(): void {
+    const fwd = this._fwd.set(0, 0, 1).applyQuaternion(this.physics.quat);
+    const yaw = Math.atan2(fwd.x, fwd.z);
+    this.bikePhysics.syncFromPose(
+      this.physics.pos.x,
+      this.physics.pos.y,
+      this.physics.pos.z,
+      yaw
+    );
   }
 
   public paintVehicle(hex: string): void {
@@ -2328,6 +2392,42 @@ export class TaigaGameEngine {
     this.rebuildCarRig();
     this.persistAndNotify();
     this.syncMpProfile();
+  }
+
+  public setVehicleLivery(livery: VehicleLiveryId): void {
+    const id = this.save.activeVehicle;
+    const allowed: VehicleLiveryId =
+      livery === 'taxi' && !VEHICLE_CATALOG[id].isTaxiEligible ? 'stock' : livery;
+    this.save.vehicles[id].livery = allowed;
+    this.rebuildCarRig();
+    this.audio.playClick(true);
+    this.showToast(
+      allowed === 'taxi' ? 'Оформление: Такси' : 'Оформление: Обычный кузов',
+      'info'
+    );
+    this.persistAndNotify();
+    this.syncMpProfile();
+  }
+
+  public updateCharacter(
+    patch: Partial<Pick<CharacterAppearance, 'name' | 'jacketColor' | 'pantsColor' | 'hatKind'>>
+  ): void {
+    const ch = this.save.economy.character;
+    if (patch.name !== undefined) {
+      ch.name = sanitizeNickname(patch.name, DEFAULT_CHARACTER.name);
+    }
+    if (patch.jacketColor !== undefined) {
+      ch.jacketColor = sanitizeColor(patch.jacketColor, DEFAULT_CHARACTER.jacketColor);
+    }
+    if (patch.pantsColor !== undefined) {
+      ch.pantsColor = sanitizeColor(patch.pantsColor, DEFAULT_CHARACTER.pantsColor);
+    }
+    if (patch.hatKind !== undefined) {
+      ch.hatKind = sanitizeHatKind(patch.hatKind, DEFAULT_CHARACTER.hatKind);
+    }
+    this.driverRig.setAppearance(ch);
+    this.persistAndNotify();
+    this.syncMpProfile(ch.name);
   }
 
   public buyUpgrade(id: UpgradeId): void {
@@ -2369,12 +2469,15 @@ export class TaigaGameEngine {
   // --- Мультиплеер (Express + WebSocket, порт 3000) ---
   public mpConnect(nickname: string, roomCode: string): void {
     const owned = this.save.vehicles[this.save.activeVehicle];
+    const ch = this.save.economy.character;
     this.mpClient.connect(roomCode, this.save.worldMode, {
-      name: sanitizeNickname(nickname, 'Водитель'),
+      name: sanitizeNickname(nickname, ch.name || 'Водитель'),
       vehicleId: this.save.activeVehicle,
       color: owned.color,
+      livery: owned.livery ?? 'stock',
       upgrades: owned.upgrades,
       tuning: owned.tuning ?? DEFAULT_TUNING,
+      character: sanitizeCharacterProfile(ch),
     });
   }
 
@@ -2412,15 +2515,18 @@ export class TaigaGameEngine {
   private syncMpProfile(nicknameOverride?: string): void {
     if (!this.mpClient.isConnected()) return;
     const owned = this.save.vehicles[this.save.activeVehicle];
+    const ch = this.save.economy.character;
     const current = this.mpClient.getUiSnapshot().players.find(
       (p) => p.id === this.mpClient.getPlayerId()
     );
     this.mpClient.sendProfile({
-      name: nicknameOverride ?? current?.name ?? 'Водитель',
+      name: nicknameOverride ?? current?.name ?? ch.name ?? 'Водитель',
       vehicleId: this.save.activeVehicle,
       color: owned.color,
+      livery: owned.livery ?? 'stock',
       upgrades: owned.upgrades,
       tuning: owned.tuning ?? DEFAULT_TUNING,
+      character: sanitizeCharacterProfile(ch),
     });
   }
 
@@ -2432,7 +2538,26 @@ export class TaigaGameEngine {
     return this.world.roadEvents;
   }
 
+  private mountDriverRig(vehicleId: VehicleId): CharacterRig {
+    const seat = getDriverSeatLocalPos(vehicleId, VEHICLE_SPECS[vehicleId]);
+    const ch = this.save.economy.character;
+    const rig = buildCharacterRig(
+      ch,
+      this.save.graphics.materialTier,
+      'seated',
+      !this.isSoftwareGl && this.save.graphics.shadowMapSize > 0,
+      seat
+    );
+    rig.root.position.set(seat.x, seat.y, seat.z);
+    // Скрываем водителя в виде из кабины, чтобы голова/шапка не перекрывали камеру
+    rig.root.visible = this.cameraMode !== 'cockpit';
+    this.carRig.bodyGroup.add(rig.root);
+    return rig;
+  }
+
   private rebuildCarRig(): void {
+    this.carRig.bodyGroup.remove(this.driverRig.root);
+    this.driverRig.dispose();
     this.scene.remove(this.carRig.root);
     this.carRig.dispose();
     const owned = this.save.vehicles[this.save.activeVehicle];
@@ -2443,6 +2568,7 @@ export class TaigaGameEngine {
       this.textures,
       !this.isSoftwareGl && this.save.graphics.shadowMapSize > 0
     );
+    this.driverRig = this.mountDriverRig(this.save.activeVehicle);
     this.scene.add(this.carRig.root);
     this.rebuildHeadlightSpots();
     this.syncCargoVisuals();
@@ -2856,19 +2982,46 @@ export class TaigaGameEngine {
         this.hitstopTimer -= dt;
       } else {
         this.accumulator = Math.min(this.accumulator + dt, FIXED_DT * 6);
+        const onBike = this.save.activeVehicle === 'bicycle';
         while (this.accumulator >= FIXED_DT) {
-          this.physics.step(FIXED_DT, {
-            throttle,
-            brake,
-            steer,
-            handbrake,
-            clutch,
-            winchPull,
-            gearbox: this.save.physics.gearbox,
-            steeringSensitivity: this.save.physics.steeringSensitivity,
-            autoClutchAssist: this.save.physics.autoClutchAssist,
-            season: this.save.season,
-          });
+          if (onBike) {
+            this.bikePhysics.step(FIXED_DT, {
+              throttle,
+              brake,
+              steer,
+              handbrake,
+              season: this.save.season,
+              cargoMassKg: this.physics.getCargoStats().totalMassKg,
+              steeringSensitivity: this.save.physics.steeringSensitivity,
+            });
+            // Зеркалируем состояние велосипеда в общую физику, чтобы камера/радар/заказы/MP работали без дублирования
+            this.physics.prevPos.copy(this.bikePhysics.prevPos);
+            this.physics.pos.copy(this.bikePhysics.pos);
+            this.physics.prevQuat.copy(this.bikePhysics.prevQuat);
+            this.physics.quat.copy(this.bikePhysics.quat);
+            this.physics.vel.copy(this.bikePhysics.vel);
+            this.physics.speedKmh = this.bikePhysics.speedKmh;
+            this.physics.steerCurrent = this.bikePhysics.steerAngle;
+            this.physics.dominantSurface = this.bikePhysics.surface;
+            this.physics.rpm = 0;
+            this.physics.gear = this.bikePhysics.speedMs < -0.1 ? -1 : 1;
+            this.physics.engineRunning = false;
+            this.physics.isFlipped = false;
+            this.save.vehicles.bicycle.odometerKm += this.bikePhysics.consumeOdometerDeltaKm();
+          } else {
+            this.physics.step(FIXED_DT, {
+              throttle,
+              brake,
+              steer,
+              handbrake,
+              clutch,
+              winchPull,
+              gearbox: this.save.physics.gearbox,
+              steeringSensitivity: this.save.physics.steeringSensitivity,
+              autoClutchAssist: this.save.physics.autoClutchAssist,
+              season: this.save.season,
+            });
+          }
           // Локальная мгновенная обработка столкновений с машинами других игроков (120 Гц)
           if (this.mpClient.isConnected() && this.mpClient.isCollisionsEnabled()) {
             const ox = this.corridorWorld && this.world === this.corridorWorld ? this.corridorWorld.origin.originX : 0;
@@ -2975,6 +3128,7 @@ export class TaigaGameEngine {
       if (shift) {
         this.corridorWorld.applyOriginShift(shift.shiftX, shift.shiftZ);
         this.physics.shiftOrigin(shift.shiftX, shift.shiftZ);
+        this.bikePhysics.shiftOrigin(shift.shiftX, shift.shiftZ);
         this.snow.shiftOrigin(shift.shiftX, shift.shiftZ);
         this.camPos.x -= shift.shiftX;
         this.camPos.z -= shift.shiftZ;
@@ -2998,32 +3152,43 @@ export class TaigaGameEngine {
     // Sync car transforms, grounded wheels snugly inside arches, & animated coilover struts!
     this.carRig.root.position.copy(this._renderPos);
     this.carRig.root.quaternion.copy(this._renderQuat);
-    const attachLocalY = this.physics.getAttachLocalY();
     const curTuning = this.physics.getTuning();
-    for (let i = 0; i < 4; i++) {
-      const w = this.physics.wheels[i];
-      const piv = this.carRig.wheelPivots[i];
-      const interpSpring = THREE.MathUtils.lerp(this.physics.prevWheelSpring[i], w.springLength, alpha);
-      const interpSteer = THREE.MathUtils.lerp(this.physics.prevWheelSteer[i], w.steerAngle, alpha);
-      const interpSpin = THREE.MathUtils.lerp(this.physics.prevWheelSpin[i], w.spinAngle, alpha);
-      const hubY = attachLocalY - interpSpring;
-      piv.position.set(w.localX, hubY, w.localZ);
-      piv.rotation.order = 'YXZ';
-      piv.rotation.y = interpSteer;
-      const camberDeg = w.isFront ? curTuning.frontCamberDeg : curTuning.rearCamberDeg;
-      piv.rotation.z = THREE.MathUtils.degToRad(w.isLeft ? camberDeg : -camberDeg);
-      this.carRig.wheelMeshes[i].rotation.x = interpSpin;
+    if (this.carRig.isBicycle) {
+      const interpBikeSpin = THREE.MathUtils.lerp(
+        this.bikePhysics.prevWheelSpin,
+        this.bikePhysics.wheelSpin,
+        alpha
+      );
+      this.carRig.wheelMeshes[0].rotation.x = interpBikeSpin;
+      this.carRig.wheelMeshes[1].rotation.x = interpBikeSpin;
+      this.carRig.setBikeVisuals?.(this.bikePhysics.crankAngle);
+    } else {
+      const attachLocalY = this.physics.getAttachLocalY();
+      for (let i = 0; i < 4; i++) {
+        const w = this.physics.wheels[i];
+        const piv = this.carRig.wheelPivots[i];
+        const interpSpring = THREE.MathUtils.lerp(this.physics.prevWheelSpring[i], w.springLength, alpha);
+        const interpSteer = THREE.MathUtils.lerp(this.physics.prevWheelSteer[i], w.steerAngle, alpha);
+        const interpSpin = THREE.MathUtils.lerp(this.physics.prevWheelSpin[i], w.spinAngle, alpha);
+        const hubY = attachLocalY - interpSpring;
+        piv.position.set(w.localX, hubY, w.localZ);
+        piv.rotation.order = 'YXZ';
+        piv.rotation.y = interpSteer;
+        const camberDeg = w.isFront ? curTuning.frontCamberDeg : curTuning.rearCamberDeg;
+        piv.rotation.z = THREE.MathUtils.degToRad(w.isLeft ? camberDeg : -camberDeg);
+        this.carRig.wheelMeshes[i].rotation.x = interpSpin;
 
-      // Connect red coilover strut cleanly from inner arch mount down to wheel hub!
-      const strut = this.carRig.strutMeshes[i];
-      if (strut) {
-        this._strutA.set(w.localX * 0.84, 0.34, w.localZ);
-        this._strutB.set(w.localX * 0.94, hubY, w.localZ);
-        this._strutDir.subVectors(this._strutB, this._strutA);
-        const sLen = Math.max(0.05, this._strutDir.length());
-        strut.position.addVectors(this._strutA, this._strutB).multiplyScalar(0.5);
-        strut.scale.set(1, sLen, 1);
-        strut.quaternion.setFromUnitVectors(this._up, this._strutDir.divideScalar(sLen));
+        // Connect red coilover strut cleanly from inner arch mount down to wheel hub!
+        const strut = this.carRig.strutMeshes[i];
+        if (strut) {
+          this._strutA.set(w.localX * 0.84, 0.34, w.localZ);
+          this._strutB.set(w.localX * 0.94, hubY, w.localZ);
+          this._strutDir.subVectors(this._strutB, this._strutA);
+          const sLen = Math.max(0.05, this._strutDir.length());
+          strut.position.addVectors(this._strutA, this._strutB).multiplyScalar(0.5);
+          strut.scale.set(1, sLen, 1);
+          strut.quaternion.setFromUnitVectors(this._up, this._strutDir.divideScalar(sLen));
+        }
       }
     }
 
@@ -3068,6 +3233,10 @@ export class TaigaGameEngine {
       timeSec: this.totalTimeSec,
       weatherFogFactor: fogFac,
     });
+    this.driverRig.root.visible = this.cameraMode !== 'cockpit';
+    if (this.driverRig.root.visible) {
+      this.driverRig.setSteerAngle(this.physics.steerCurrent);
+    }
 
     // Синхронизация мультиплеера в мировых координатах (без артефактов floating origin!)
     const mpOx =
@@ -3321,7 +3490,7 @@ export class TaigaGameEngine {
     // Audio synth update
     this.audio.update({
       dt,
-      engineRunning: this.physics.engineRunning,
+      engineRunning: this.carRig.isBicycle ? false : this.physics.engineRunning,
       rpm: this.physics.rpm,
       redlineRpm: this.physics.spec.redlineRpm,
       throttle,
@@ -3738,6 +3907,8 @@ export class TaigaGameEngine {
     this.audio.dispose();
     this.mpClient.dispose();
     this.remoteCars.dispose();
+    this.carRig.bodyGroup.remove(this.driverRig.root);
+    this.driverRig.dispose();
     this.carRig.dispose();
     this.trailerRig.dispose();
     this.scene.remove(this.env.skyMesh);

@@ -1,4 +1,9 @@
-import { Check, Fuel, PaintBucket, RotateCcw, SlidersHorizontal, Truck, Wrench, X } from 'lucide-react';
+import { Check, Fuel, PaintBucket, RotateCcw, SlidersHorizontal, Truck, User, Wrench, X } from 'lucide-react';
+import {
+  CHARACTER_HAT_OPTIONS,
+  CHARACTER_JACKET_COLORS,
+  CHARACTER_PANTS_COLORS,
+} from '../game/characterBuilder';
 import {
   BETA_ONLY_ZHIGULI,
   calcPartRepairCostRub,
@@ -11,10 +16,19 @@ import {
   TIRE_COMPOUND_OPTIONS,
   TOW_TRUCK_COST_RUB,
   UPGRADE_CATALOG,
+  VEHICLE_CATALOG,
+  VEHICLE_ORDER,
   VEHICLE_SPECS,
   VISIBLE_VEHICLE_ORDER,
 } from '../game/constants';
-import type { SaveState, UpgradeId, VehicleId, VehicleTuning } from '../game/types';
+import type {
+  CharacterAppearance,
+  SaveState,
+  UpgradeId,
+  VehicleId,
+  VehicleLiveryId,
+  VehicleTuning,
+} from '../game/types';
 
 interface BaseModalProps {
   save: SaveState;
@@ -23,6 +37,7 @@ interface BaseModalProps {
   onSwitchVehicle: (id: VehicleId) => void;
   onToggleTrailer: () => void;
   onPaint: (hex: string) => void;
+  onSetLivery: (livery: VehicleLiveryId) => void;
   onBuyUpgrade: (id: UpgradeId) => void;
   onUpdateTuning: (patch: Partial<VehicleTuning>) => void;
   onResetTuning: () => void;
@@ -30,6 +45,9 @@ interface BaseModalProps {
   onRepairPart: (part: keyof typeof REPAIR_FULL_COST_RUB) => void;
   onRepairAll: () => void;
   onTowPaid: () => void;
+  onUpdateCharacter: (
+    patch: Partial<Pick<CharacterAppearance, 'name' | 'jacketColor' | 'pantsColor' | 'hatKind'>>
+  ) => void;
 }
 
 export function BaseModal({
@@ -39,6 +57,7 @@ export function BaseModal({
   onSwitchVehicle,
   onToggleTrailer,
   onPaint,
+  onSetLivery,
   onBuyUpgrade,
   onUpdateTuning,
   onResetTuning,
@@ -46,8 +65,10 @@ export function BaseModal({
   onRepairPart,
   onRepairAll,
   onTowPaid,
+  onUpdateCharacter,
 }: BaseModalProps) {
   const activeOwned = save.vehicles[save.activeVehicle];
+  const character = save.economy.character;
   const spec = VEHICLE_SPECS[save.activeVehicle];
   const tuning = activeOwned.tuning ?? DEFAULT_TUNING;
   const stageInfo =
@@ -103,7 +124,7 @@ export function BaseModal({
             {/* Vehicle switcher (in beta focused on Zhiguli 2105; others accessible via F3) */}
             {BETA_ONLY_ZHIGULI && (
               <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-                В бете фокус на <span className="font-semibold text-white">Жигули 2105</span>. Остальные 5 машин скрыты из гаража, но доступны для езды через панель диагностики (<span className="font-semibold">F3</span> → Бета).
+                В бете в гараже доступны <span className="font-semibold text-white">Велосипед «Урал»</span> и <span className="font-semibold text-white">Жигули 2105</span>. Остальные {Math.max(0, VEHICLE_ORDER.length - VISIBLE_VEHICLE_ORDER.length)} машин скрыты и доступны через панель диагностики (<span className="font-semibold">F3</span> → Бета).
               </div>
             )}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -130,42 +151,65 @@ export function BaseModal({
                     <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-400 tabular-nums">
                       <span>{v.massKg} кг</span>
                       <span aria-hidden="true">·</span>
-                      <span>{Math.round(v.peakTorqueNm * stageInfo.torqueMult)} Нм</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{v.isDiesel ? 'Дизель' : 'Бензин'}</span>
+                      {id === 'bicycle' ? (
+                        <span>Педали · до 30 кг</span>
+                      ) : (
+                        <>
+                          <span>{Math.round(v.peakTorqueNm * stageInfo.torqueMult)} Нм</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{v.isDiesel ? 'Дизель' : 'Бензин'}</span>
+                        </>
+                      )}
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] tabular-nums">
+                      <span className="text-slate-500">{VEHICLE_CATALOG[id].roleLabel}</span>
+                      <span className="font-semibold text-emerald-300">
+                        {VEHICLE_CATALOG[id].priceRub === 0
+                          ? 'Подарок'
+                          : `${VEHICLE_CATALOG[id].priceRub.toLocaleString('ru-RU')} ₽`}
+                      </span>
                     </div>
                   </button>
                 );
               })}
             </div>
 
-            {/* Free Cargo Trailer hitch toggle */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-400/20 bg-[#131d31] px-4 py-3">
-              <div>
-                <div className="text-sm font-semibold text-white">Двухосный грузовой прицеп</div>
-                <div className="text-xs text-slate-400">
-                  Подходит ко всей технике · Клавиша быстрого переключения: Y
+            {save.activeVehicle === 'bicycle' ? (
+              <div className="rounded-xl border border-emerald-400/25 bg-[#111b2e] px-4 py-3 text-xs text-slate-300">
+                <div className="font-semibold text-emerald-300">Дорожный велосипед</div>
+                <div className="mt-1">
+                  Топливо и ремонт в СТО не требуются. Задний багажник вмещает до 2 мелких коробок (до 30 кг). Прицеп к велосипеду не крепится.
                 </div>
               </div>
-              <button
-                onClick={onToggleTrailer}
-                className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-bold transition-colors ${
-                  trailerAttached
-                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                    : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                }`}
-              >
-                {trailerAttached ? 'Отцепить прицеп' : 'Прицепить бесплатно'}
-              </button>
-            </div>
-
-            {/* Service Station / Fuel & Repair (Step 17) */}
-            <div className="rounded-xl border border-slate-400/20 bg-[#111b2e] p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                  <Wrench className="h-4 w-4 text-amber-400" />
-                  АЗС и СТО ({spec.name})
+            ) : (
+              <>
+                {/* Free Cargo Trailer hitch toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-400/20 bg-[#131d31] px-4 py-3">
+                  <div>
+                    <div className="text-sm font-semibold text-white">Двухосный грузовой прицеп</div>
+                    <div className="text-xs text-slate-400">
+                      Подходит ко всем автомобилям · Клавиша быстрого переключения: Y
+                    </div>
+                  </div>
+                  <button
+                    onClick={onToggleTrailer}
+                    className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-bold transition-colors ${
+                      trailerAttached
+                        ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                        : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                    }`}
+                  >
+                    {trailerAttached ? 'Отцепить прицеп' : 'Прицепить бесплатно'}
+                  </button>
                 </div>
+
+                {/* Service Station / Fuel & Repair (Step 17) */}
+                <div className="rounded-xl border border-slate-400/20 bg-[#111b2e] p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                      <Wrench className="h-4 w-4 text-amber-400" />
+                      АЗС и СТО ({spec.name})
+                    </div>
                 <div className="text-xs font-bold text-emerald-400 tabular-nums">
                   Баланс: {moneyRub.toLocaleString('ru-RU')} ₽
                 </div>
@@ -253,6 +297,8 @@ export function BaseModal({
                 </button>
               </div>
             </div>
+              </>
+            )}
 
             {/* Paint swatches */}
             <div>
@@ -281,6 +327,32 @@ export function BaseModal({
                   );
                 })}
               </div>
+              {VEHICLE_CATALOG[save.activeVehicle].isTaxiEligible && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-300">Оформление:</span>
+                  {(
+                    [
+                      { id: 'stock', label: 'Обычный' },
+                      { id: 'taxi', label: 'Такси' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (activeOwned.livery ?? 'stock') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        onClick={() => onSetLivery(opt.id)}
+                        className={`cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-400/20 bg-[#131d31] text-slate-300 hover:border-slate-400/40'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Detailed Mechanical Tuning */}
@@ -475,6 +547,88 @@ export function BaseModal({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-400/20 bg-[#131d31] p-4">
+              <div className="mb-3 flex items-center gap-2 text-xs font-semibold tracking-wider text-slate-300 uppercase">
+                <User className="h-4 w-4 text-amber-400" />
+                Персонаж (виден в салоне и в сети)
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-slate-400">Имя / позывной</span>
+                  <input
+                    type="text"
+                    maxLength={20}
+                    value={character.name}
+                    onChange={(e) => onUpdateCharacter({ name: e.target.value })}
+                    className="rounded-lg border border-slate-400/25 bg-[#0b1220] px-2.5 py-1.5 text-sm text-white outline-none focus:border-amber-400"
+                    placeholder="Водитель"
+                  />
+                </label>
+
+                <div className="flex flex-col gap-1 text-xs">
+                  <span className="text-slate-400">Головной убор</span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {CHARACTER_HAT_OPTIONS.map((hat) => {
+                      const active = character.hatKind === hat.id;
+                      return (
+                        <button
+                          key={hat.id}
+                          onClick={() => onUpdateCharacter({ hatKind: hat.id })}
+                          className={`cursor-pointer rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                            active
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-slate-400/20 bg-[#0b1220] text-slate-300 hover:border-slate-300/40'
+                          }`}
+                        >
+                          {hat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 text-xs">
+                  <span className="text-slate-400">Куртка</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CHARACTER_JACKET_COLORS.map((c) => {
+                      const active = character.jacketColor.toLowerCase() === c.hex.toLowerCase();
+                      return (
+                        <button
+                          key={c.hex}
+                          title={c.label}
+                          onClick={() => onUpdateCharacter({ jacketColor: c.hex })}
+                          className={`h-7 w-7 cursor-pointer rounded-md border-2 transition-transform ${
+                            active ? 'scale-105 border-amber-400' : 'border-slate-600/60 hover:border-slate-300'
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 text-xs">
+                  <span className="text-slate-400">Штаны</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CHARACTER_PANTS_COLORS.map((c) => {
+                      const active = character.pantsColor.toLowerCase() === c.hex.toLowerCase();
+                      return (
+                        <button
+                          key={c.hex}
+                          title={c.label}
+                          onClick={() => onUpdateCharacter({ pantsColor: c.hex })}
+                          className={`h-7 w-7 cursor-pointer rounded-md border-2 transition-transform ${
+                            active ? 'scale-105 border-amber-400' : 'border-slate-600/60 hover:border-slate-300'
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           </div>

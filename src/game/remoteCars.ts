@@ -1,9 +1,18 @@
 import * as THREE from 'three';
 import { buildCarRig, buildTrailerRig, createCargoObject, type CarRig, type TrailerRig } from './carBuilder';
-import { CARGO_KIND_ORDER, VEHICLE_SPECS } from './constants';
+import {
+  buildCharacterRig,
+  getDriverSeatLocalPos,
+  type CharacterRig,
+} from './characterBuilder';
+import { CARGO_KIND_ORDER, DEFAULT_CHARACTER, VEHICLE_SPECS } from './constants';
 import type { ProceduralTextureSet } from './textures';
 import type { MaterialTier, VehicleId, VehicleOwnedState } from './types';
-import type { MpCarState, MpPlayerProfile } from '../shared/multiplayerProtocol';
+import {
+  sanitizeCharacterProfile,
+  type MpCarState,
+  type MpPlayerProfile,
+} from '../shared/multiplayerProtocol';
 import type { RemoteBufferedCar } from './multiplayerClient';
 
 interface RemoteCarEntry {
@@ -12,6 +21,7 @@ interface RemoteCarEntry {
   nameText: string;
   vehicleId: VehicleId;
   rig: CarRig;
+  driverRig: CharacterRig;
   trailerRig: TrailerRig | null;
   labelSprite: THREE.Sprite;
   labelTex: THREE.CanvasTexture;
@@ -38,7 +48,8 @@ function makeProfileKey(p: MpPlayerProfile): string {
     .map(([k]) => k)
     .sort()
     .join(',');
-  return `${p.vehicleId}|${p.color}|${up}|${p.tuning.rideHeightCm.toFixed(1)}|${p.tuning.frontCamberDeg.toFixed(1)}|${p.tuning.rearCamberDeg.toFixed(1)}`;
+  const ch = sanitizeCharacterProfile(p.character ?? DEFAULT_CHARACTER);
+  return `${p.vehicleId}|${p.color}|${p.livery ?? 'stock'}|${up}|${p.tuning.rideHeightCm.toFixed(1)}|${p.tuning.frontCamberDeg.toFixed(1)}|${p.tuning.rearCamberDeg.toFixed(1)}|${ch.jacketColor}|${ch.pantsColor}|${ch.hatKind}`;
 }
 
 function createNameLabel(name: string, vehicleName: string): {
@@ -258,34 +269,40 @@ export class RemoteCarsSystem {
       const speedMs = interp.speedKmh / 3.6;
       entry.wheelSpin += (speedMs / Math.max(0.25, spec.wheelRadius)) * dt;
 
-      // Положение колёс, развал, поворот руля и ориентация стоек подвески — как у игрока
-      for (let i = 0; i < 4; i++) {
-        const piv = entry.rig.wheelPivots[i];
-        const wm = entry.rig.wheelMeshes[i];
-        if (!piv || !wm) continue;
-        const isFront = i < 2;
-        const isLeft = i % 2 === 0;
-        // В системе машины +Z — вперёд, поэтому левые колёса (FL/RL) имеют отрицательный X
-        const localX = (isLeft ? -1 : 1) * spec.trackWidth * 0.5;
-        const localZ = isFront ? spec.wheelBase * 0.5 : -spec.wheelBase * 0.5;
-        const springLen = interp.wheelSprings ? interp.wheelSprings[i] : fallbackSpring;
-        const hubY = attachLocalY - springLen;
-        piv.position.set(localX, hubY, localZ);
-        const camberDeg = isFront ? tuning.frontCamberDeg : tuning.rearCamberDeg;
-        piv.rotation.order = 'YXZ';
-        piv.rotation.y = isFront ? interp.steerAngle : 0;
-        piv.rotation.z = THREE.MathUtils.degToRad(isLeft ? camberDeg : -camberDeg);
-        wm.rotation.x = entry.wheelSpin;
+      if (entry.rig.isBicycle) {
+        entry.rig.wheelMeshes[0].rotation.x = entry.wheelSpin;
+        entry.rig.wheelMeshes[1].rotation.x = entry.wheelSpin;
+        entry.rig.setBikeVisuals?.(entry.wheelSpin * 0.52);
+      } else {
+        // Положение колёс, развал, поворот руля и ориентация стоек подвески — как у игрока
+        for (let i = 0; i < 4; i++) {
+          const piv = entry.rig.wheelPivots[i];
+          const wm = entry.rig.wheelMeshes[i];
+          if (!piv || !wm) continue;
+          const isFront = i < 2;
+          const isLeft = i % 2 === 0;
+          // В системе машины +Z — вперёд, поэтому левые колёса (FL/RL) имеют отрицательный X
+          const localX = (isLeft ? -1 : 1) * spec.trackWidth * 0.5;
+          const localZ = isFront ? spec.wheelBase * 0.5 : -spec.wheelBase * 0.5;
+          const springLen = interp.wheelSprings ? interp.wheelSprings[i] : fallbackSpring;
+          const hubY = attachLocalY - springLen;
+          piv.position.set(localX, hubY, localZ);
+          const camberDeg = isFront ? tuning.frontCamberDeg : tuning.rearCamberDeg;
+          piv.rotation.order = 'YXZ';
+          piv.rotation.y = isFront ? interp.steerAngle : 0;
+          piv.rotation.z = THREE.MathUtils.degToRad(isLeft ? camberDeg : -camberDeg);
+          wm.rotation.x = entry.wheelSpin;
 
-        const strut = entry.rig.strutMeshes[i];
-        if (strut) {
-          _strutA.set(localX * 0.84, 0.34, localZ);
-          _strutB.set(localX * 0.94, hubY, localZ);
-          _strutDir.subVectors(_strutB, _strutA);
-          const sLen = Math.max(0.05, _strutDir.length());
-          strut.position.addVectors(_strutA, _strutB).multiplyScalar(0.5);
-          strut.scale.set(1, sLen, 1);
-          strut.quaternion.setFromUnitVectors(_up, _strutDir.divideScalar(sLen));
+          const strut = entry.rig.strutMeshes[i];
+          if (strut) {
+            _strutA.set(localX * 0.84, 0.34, localZ);
+            _strutB.set(localX * 0.94, hubY, localZ);
+            _strutDir.subVectors(_strutB, _strutA);
+            const sLen = Math.max(0.05, _strutDir.length());
+            strut.position.addVectors(_strutA, _strutB).multiplyScalar(0.5);
+            strut.scale.set(1, sLen, 1);
+            strut.quaternion.setFromUnitVectors(_up, _strutDir.divideScalar(sLen));
+          }
         }
       }
 
@@ -315,6 +332,7 @@ export class RemoteCarsSystem {
         timeSec,
         weatherFogFactor,
       });
+      entry.driverRig.setSteerAngle(interp.steerAngle);
 
       // Синхронизация прицепа удалённого игрока
       if (interp.trailerAttached) {
@@ -503,12 +521,17 @@ export class RemoteCarsSystem {
       odometerKm: 0,
       fuelL: spec.fuelCapacityL,
       wear: { engine: 1, suspension: 1, brakes: 1, tires: 1 },
-      livery: 'stock',
+      livery: profile.livery ?? 'stock',
       rareParts: [],
     };
     const rig = buildCarRig(profile.vehicleId, owned, this.tier, this.tex, this.castShadows);
     // Скрываем локальное зеркало салона у чужих машин (экономит рендер-память)
     rig.rearviewMirrorMesh.visible = false;
+    const ch = sanitizeCharacterProfile(profile.character ?? DEFAULT_CHARACTER);
+    const seat = getDriverSeatLocalPos(profile.vehicleId, spec);
+    const driverRig = buildCharacterRig(ch, this.tier, 'seated', false, seat);
+    driverRig.root.position.set(seat.x, seat.y, seat.z);
+    rig.bodyGroup.add(driverRig.root);
     const lbl = createNameLabel(profile.name, spec.name);
     lbl.sprite.position.set(0, spec.bodyHeight + 1.05, 0);
     rig.root.add(lbl.sprite);
@@ -520,6 +543,7 @@ export class RemoteCarsSystem {
       nameText: profile.name,
       vehicleId: profile.vehicleId,
       rig,
+      driverRig,
       trailerRig: null,
       labelSprite: lbl.sprite,
       labelTex: lbl.tex,
@@ -539,6 +563,8 @@ export class RemoteCarsSystem {
     entry.rig.root.remove(entry.labelSprite);
     entry.labelTex.dispose();
     entry.labelMat.dispose();
+    entry.rig.bodyGroup.remove(entry.driverRig.root);
+    entry.driverRig.dispose();
     this.group.remove(entry.rig.root);
     entry.rig.dispose();
     if (entry.trailerRig) {

@@ -1,10 +1,12 @@
 import type {
+  CharacterHatKind,
   EngineStageId,
   DiffModeId,
   LightMode,
   TireCompoundId,
   UpgradeId,
   VehicleId,
+  VehicleLiveryId,
   VehicleTuning,
 } from '../game/types';
 import type { WorldModeId } from '../game/worldSchema';
@@ -20,11 +22,16 @@ export const MP_CHAT_COOLDOWN_MS = 550;
 export const MP_CHAT_HISTORY_LIMIT = 25;
 
 export const MP_VALID_VEHICLES: readonly VehicleId[] = [
-  'niva',
+  'bicycle',
+  'oka',
+  'zaz968m',
   'zhiguli',
+  'vaz2109',
+  'vaz2104',
+  'niva',
   'buhanka',
   'uaz469',
-  'zil131',
+  'ural4320',
   'kamaz4310',
 ];
 
@@ -61,6 +68,19 @@ export const MP_VALID_DIFF_MODES: readonly DiffModeId[] = [
   'welded',
 ];
 
+export const MP_VALID_HATS: readonly CharacterHatKind[] = [
+  'none',
+  'cap',
+  'beanie',
+  'ushanka',
+];
+
+export interface MpCharacterProfile {
+  jacketColor: string;
+  pantsColor: string;
+  hatKind: CharacterHatKind;
+}
+
 export interface MpVehicleDims {
   length: number;
   width: number;
@@ -73,11 +93,16 @@ export interface MpVehicleDims {
  * Синхронизированы с VEHICLE_SPECS в src/game/constants.ts.
  */
 export const MP_VEHICLE_DIMS: Record<VehicleId, MpVehicleDims> = {
-  niva: { length: 3.74, width: 1.68, height: 1.64, massKg: 1210 },
+  bicycle: { length: 1.76, width: 0.56, height: 1.06, massKg: 92 },
+  oka: { length: 3.2, width: 1.42, height: 1.32, massKg: 635 },
+  zaz968m: { length: 3.76, width: 1.54, height: 1.3, massKg: 840 },
   zhiguli: { length: 4.13, width: 1.62, height: 1.44, massKg: 995 },
+  vaz2109: { length: 4.01, width: 1.65, height: 1.3, massKg: 915 },
+  vaz2104: { length: 4.12, width: 1.62, height: 1.34, massKg: 1020 },
+  niva: { length: 3.74, width: 1.68, height: 1.64, massKg: 1210 },
   buhanka: { length: 4.36, width: 1.94, height: 2.06, massKg: 2150 },
   uaz469: { length: 4.02, width: 1.78, height: 2.01, massKg: 1650 },
-  zil131: { length: 7.04, width: 2.48, height: 2.97, massKg: 6700 },
+  ural4320: { length: 7.36, width: 2.5, height: 2.87, massKg: 8050 },
   kamaz4310: { length: 7.65, width: 2.5, height: 3.1, massKg: 8400 },
 };
 
@@ -86,8 +111,10 @@ export interface MpPlayerProfile {
   name: string;
   vehicleId: VehicleId;
   color: string;
+  livery?: VehicleLiveryId;
   upgrades: Record<UpgradeId, boolean>;
   tuning: VehicleTuning;
+  character?: MpCharacterProfile;
   isHost: boolean;
   pingMs: number;
 }
@@ -509,6 +536,29 @@ export function sanitizeColor(raw: unknown, fallback = '#b91c1c'): string {
   if (typeof raw !== 'string') return fallback;
   const c = raw.trim();
   return /^#[0-9a-fA-F]{6}$/.test(c) ? c.toLowerCase() : fallback;
+}
+
+export function sanitizeHatKind(
+  raw: unknown,
+  fallback: CharacterHatKind = 'beanie'
+): CharacterHatKind {
+  if (typeof raw === 'string' && (MP_VALID_HATS as readonly string[]).includes(raw)) {
+    return raw as CharacterHatKind;
+  }
+  return fallback;
+}
+
+export function sanitizeCharacterProfile(raw: unknown): MpCharacterProfile {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    jacketColor: sanitizeColor(src.jacketColor, '#2f5d8a'),
+    pantsColor: sanitizeColor(src.pantsColor, '#242c38'),
+    hatKind: sanitizeHatKind(src.hatKind, 'beanie'),
+  };
+}
+
+export function sanitizeLiveryId(raw: unknown): VehicleLiveryId {
+  return raw === 'taxi' || raw === 'delivery' || raw === 'service' ? raw : 'stock';
 }
 
 export function sanitizeVehicleId(raw: unknown): VehicleId {

@@ -347,10 +347,10 @@ export function generateJobOffers(
     pickPair(isCorridor ? 2600 : 180, isCorridor ? 180 : 40, true),
     pickPair(isCorridor ? 3400 : 280, isCorridor ? 250 : 60, true),
   ];
-  const easyCargos: CargoKind[][] = [
-    ['parcel', 'parcel'],
-    ['parcel', 'jerrycan'],
-  ];
+  const easyCargos: CargoKind[][] =
+    vehicleId === 'bicycle'
+      ? [['parcel'], ['parcel', 'parcel']]
+      : [['parcel', 'parcel'], ['parcel', 'jerrycan']];
   for (let i = 0; i < 2; i++) {
     offers.push(
       buildJobOffer(easyPairs[i][0], easyPairs[i][1], easyCargos[i], vehicleId, worldMode, rng, i)

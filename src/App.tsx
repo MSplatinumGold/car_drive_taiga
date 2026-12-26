@@ -146,6 +146,7 @@ export default function App() {
               onSwitchVehicle={(id) => engine.switchVehicle(id)}
               onToggleTrailer={() => engine.toggleTrailer()}
               onPaint={(hex) => engine.paintVehicle(hex)}
+              onSetLivery={(livery) => engine.setVehicleLivery(livery)}
               onBuyUpgrade={(id) => engine.buyUpgrade(id)}
               onUpdateTuning={(patch) => engine.updateTuning(patch)}
               onResetTuning={() => engine.resetTuning()}
@@ -156,6 +157,7 @@ export default function App() {
                 engine.towToSawmill(true);
                 engine.setPhase('playing');
               }}
+              onUpdateCharacter={(patch) => engine.updateCharacter(patch)}
             />
           )}
 

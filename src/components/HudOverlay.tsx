@@ -1595,62 +1595,69 @@ export function HudOverlay({
                 </div>
                 <div className="font-display flex flex-col items-end tabular-nums">
                   <span className="text-2xl font-bold leading-none text-amber-400">
-                    {gearLabel}
+                    {hud.vehicleId === 'bicycle' ? 'ВЕЛ' : gearLabel}
                   </span>
                   <span className="text-[10px] text-slate-400">
-                    {hud.gearbox === 'auto' ? 'АКПП' : 'МКПП'}
+                    {hud.vehicleId === 'bicycle' ? 'Педали' : hud.gearbox === 'auto' ? 'АКПП' : 'МКПП'}
                   </span>
                 </div>
               </div>
 
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                <div
-                  className="h-full transition-none"
-                  style={{
-                    width: `${rpmPct}%`,
-                    background: rpmPct > 86 ? '#ef4444' : rpmPct > 68 ? '#f59e0b' : '#38bdf8',
-                  }}
-                />
-              </div>
+              {hud.vehicleId !== 'bicycle' && (
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full transition-none"
+                    style={{
+                      width: `${rpmPct}%`,
+                      background: rpmPct > 86 ? '#ef4444' : rpmPct > 68 ? '#f59e0b' : '#38bdf8',
+                    }}
+                  />
+                </div>
+              )}
 
               {/* Топливо, состояние и баланс (шаг 17) */}
               {(() => {
+                const isBike = hud.vehicleId === 'bicycle';
                 const fuelPct = Math.max(0, Math.min(100, (hud.fuelL / Math.max(1, hud.fuelCapL)) * 100));
                 const minWearPct = Math.round(
                   Math.min(hud.wear.engine, hud.wear.suspension, hud.wear.brakes, hud.wear.tires) * 100
                 );
                 return (
                   <div className="mt-2 flex flex-col gap-1 border-t border-slate-400/15 pt-1.5 text-[10px] tabular-nums">
-                    <div className="flex items-center gap-2">
-                      <span className="w-8 shrink-0 text-slate-400">БАК</span>
-                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-slate-800">
-                        <div
-                          className="h-full"
-                          style={{
-                            width: `${fuelPct}%`,
-                            background: fuelPct < 20 ? '#ef4444' : fuelPct < 45 ? '#f59e0b' : '#22c55e',
-                          }}
-                        />
-                      </div>
-                      <span className={`w-10 text-right ${fuelPct < 20 ? 'font-bold text-rose-400' : 'text-slate-300'}`}>
-                        {hud.fuelL.toFixed(0)}л
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-8 shrink-0 text-slate-400">АВТО</span>
-                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-slate-800">
-                        <div
-                          className="h-full"
-                          style={{
-                            width: `${minWearPct}%`,
-                            background: minWearPct <= 20 ? '#ef4444' : minWearPct <= 55 ? '#f59e0b' : '#38bdf8',
-                          }}
-                        />
-                      </div>
-                      <span className={`w-10 text-right ${minWearPct <= 20 ? 'font-bold text-rose-400' : 'text-slate-300'}`}>
-                        {minWearPct}%
-                      </span>
-                    </div>
+                    {!isBike && (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <span className="w-8 shrink-0 text-slate-400">БАК</span>
+                          <div className="h-1 flex-1 overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className="h-full"
+                              style={{
+                                width: `${fuelPct}%`,
+                                background: fuelPct < 20 ? '#ef4444' : fuelPct < 45 ? '#f59e0b' : '#22c55e',
+                              }}
+                            />
+                          </div>
+                          <span className={`w-10 text-right ${fuelPct < 20 ? 'font-bold text-rose-400' : 'text-slate-300'}`}>
+                            {hud.fuelL.toFixed(0)}л
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="w-8 shrink-0 text-slate-400">АВТО</span>
+                          <div className="h-1 flex-1 overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className="h-full"
+                              style={{
+                                width: `${minWearPct}%`,
+                                background: minWearPct <= 20 ? '#ef4444' : minWearPct <= 55 ? '#f59e0b' : '#38bdf8',
+                              }}
+                            />
+                          </div>
+                          <span className={`w-10 text-right ${minWearPct <= 20 ? 'font-bold text-rose-400' : 'text-slate-300'}`}>
+                            {minWearPct}%
+                          </span>
+                        </div>
+                      </>
+                    )}
                     <div className="flex items-center justify-between pt-0.5 text-[10px]">
                       <span className="text-slate-400">{hud.odometerKm.toFixed(1)} км</span>
                       <span className="font-bold text-emerald-400">

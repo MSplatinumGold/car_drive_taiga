@@ -1,6 +1,17 @@
 import type { WorldModeId } from './worldSchema';
 
-export type VehicleId = 'niva' | 'zhiguli' | 'buhanka' | 'uaz469' | 'zil131' | 'kamaz4310';
+export type VehicleId =
+  | 'bicycle'
+  | 'oka'
+  | 'zaz968m'
+  | 'zhiguli'
+  | 'vaz2109'
+  | 'vaz2104'
+  | 'niva'
+  | 'buhanka'
+  | 'uaz469'
+  | 'ural4320'
+  | 'kamaz4310';
 
 export type SeasonType = 'winter' | 'thaw' | 'autumn';
 
@@ -269,6 +280,8 @@ export interface VehicleSpec {
   antiRollStiffness: number;
   cgHeight: number;
   isAwd: boolean;
+  /** Передний привод (игнорируется при isAwd = true) */
+  isFwd?: boolean;
   hasLowRange: boolean;
   hasDiffLock: boolean;
   maxSteerAngle: number;

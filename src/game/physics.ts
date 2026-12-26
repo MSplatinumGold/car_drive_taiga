@@ -347,6 +347,13 @@ export class VehiclePhysics {
   }
 
   public syncBreakdownState(): void {
+    if (this.vehicleId === 'bicycle') {
+      this.isBrokenDown = false;
+      this.breakdownReason = null;
+      this.engineRunning = false;
+      this.rpm = 0;
+      return;
+    }
     if (this.owned.wear.engine <= 0.001) {
       this.isBrokenDown = true;
       this.breakdownReason = 'engine';
@@ -713,8 +720,13 @@ export class VehiclePhysics {
     return true;
   }
 
+  public getMaxForwardGear(): number {
+    return Math.max(1, this.spec.gearRatios.length - 1);
+  }
+
   public shiftGear(delta: -1 | 1): void {
-    const next = Math.max(-1, Math.min(5, this.gear + delta));
+    const maxGear = this.getMaxForwardGear();
+    const next = Math.max(-1, Math.min(maxGear, this.gear + delta));
     if (next !== this.gear) {
       if (delta === 1 && next >= 2 && this.speedKmh > 18) this.shiftKick = 1.0;
       this.gear = next;
@@ -724,7 +736,8 @@ export class VehiclePhysics {
   }
 
   public setGearDirect(g: number): void {
-    const next = Math.max(-1, Math.min(5, g));
+    const maxGear = this.getMaxForwardGear();
+    const next = Math.max(-1, Math.min(maxGear, g));
     if (next !== this.gear) {
       this.gear = next;
       this.shiftCooldown = 0.14;
@@ -1090,6 +1103,8 @@ export class VehiclePhysics {
           this.autoShiftTimer = 0.28;
           this.cb.onGearShift();
         } else if (this.autoShiftTimer <= 0 && this.gear >= 1) {
+          const maxGear = this.getMaxForwardGear();
+          if (this.gear > maxGear) this.gear = maxGear;
           // Считаем реальную скорость авто относительно передаточного числа,
           // чтобы АКПП НЕ щёлкала на 2-ю и 3-ю передачи при пробуксовке на 7 км/ч!
           const curTotalRatio = Math.max(
@@ -1107,7 +1122,7 @@ export class VehiclePhysics {
             (absSpeed / this.spec.wheelRadius) * curTotalRatio * (60 / (Math.PI * 2));
 
           const canUpshift =
-            this.gear < 5 &&
+            this.gear < maxGear &&
             effectiveThrottle > 0.12 &&
             this.rpm > effRedline * 0.84 &&
             roadRpm > effRedline * 0.7 &&
@@ -1132,12 +1147,14 @@ export class VehiclePhysics {
     }
 
     // 4. Сцепление, реальные обороты двигателя и момент на колёсах
+    const maxGearNow = this.getMaxForwardGear();
+    const clampedGear = Math.min(this.gear, maxGearNow);
     const gearRatio =
-      this.gear === 0
+      clampedGear === 0
         ? 0
-        : this.gear === -1
+        : clampedGear === -1
         ? this.spec.gearRatios[0]
-        : this.spec.gearRatios[this.gear];
+        : this.spec.gearRatios[clampedGear] ?? 0;
     const totalRatio =
       gearRatio * effFinalDrive * (this.lowRange ? this.spec.lowRangeRatio : 1);
 
@@ -1145,7 +1162,7 @@ export class VehiclePhysics {
     let drivenOmegaSum = 0;
     let drivenCount = 0;
     for (let i = 0; i < 4; i++) {
-      const isDriven = this.spec.isAwd || i >= 2;
+      const isDriven = this.spec.isAwd || (this.spec.isFwd ? i < 2 : i >= 2);
       if (isDriven) {
         drivenOmegaSum += Math.abs(this.wheels[i].omega);
         drivenCount++;
@@ -1155,13 +1172,14 @@ export class VehiclePhysics {
     const coupledRpm = Math.abs(avgDrivenOmega * totalRatio) * (60 / (Math.PI * 2));
 
     let clutchPedal = isAuto || input.autoClutchAssist ? 0 : input.clutch;
+    const launchRpm = Math.min(2000, effRedline * 0.36);
     if (isAuto || input.autoClutchAssist) {
       if (this.shiftCooldown > 0) {
         clutchPedal = 0.92;
-      } else if (this.gear !== 0 && Math.abs(this.gear) === 1 && coupledRpm < 2000) {
+      } else if (this.gear !== 0 && Math.abs(this.gear) === 1 && coupledRpm < launchRpm) {
         // Короткая мягкая пробуксовка сцепления только на старте (передаёт 82–100% момента, не душит разгон)
         if (effectiveThrottle > 0.05) {
-          clutchPedal = Math.max(0, (1 - coupledRpm / 2000) * 0.18);
+          clutchPedal = Math.max(0, (1 - coupledRpm / launchRpm) * 0.18);
         } else {
           clutchPedal = 0.85;
         }
@@ -1193,10 +1211,13 @@ export class VehiclePhysics {
     }
 
     if (this.engineRunning) {
+      const turboSpoolRpm = this.spec.isDiesel
+        ? Math.min(1150, effRedline * 0.45)
+        : Math.min(1800, effRedline * 0.35);
       const boostTarget =
-        hasTurbo && effectiveThrottle > 0.2 && this.rpm > 1800
+        hasTurbo && effectiveThrottle > 0.2 && this.rpm > turboSpoolRpm
           ? THREE.MathUtils.clamp(
-              ((this.rpm - 1800) / (effRedline - 1800)) * effectiveThrottle * 1.2,
+              ((this.rpm - turboSpoolRpm) / Math.max(400, effRedline - turboSpoolRpm)) * effectiveThrottle * 1.2,
               0,
               1.2
             )
@@ -1212,12 +1233,14 @@ export class VehiclePhysics {
           this.spec.idleRpm + effectiveThrottle * (effRedline - this.spec.idleRpm + 80);
         this.rpm = THREE.MathUtils.lerp(this.rpm, freeTarget, 1 - Math.exp(-9.0 * dt));
       } else {
-        // На трогании с места обороты сразу выходят в рабочую зону (~2200), дальше жёстко связаны с колесом
+        // На трогании с места обороты выходят в рабочую зону, дальше жёстко связаны с колесом
+        const launchFloorRpm = Math.min(2200, effRedline * 0.38);
+        const launchBonus = Math.min(1400, (effRedline - this.spec.idleRpm) * 0.3);
         const launchBlend =
           Math.abs(this.gear) === 1 && effectiveThrottle > 0.05
-            ? Math.max(0, 1 - coupledRpm / 2200)
+            ? Math.max(0, 1 - coupledRpm / launchFloorRpm)
             : 0;
-        const launchFloor = this.spec.idleRpm + effectiveThrottle * 1400 * launchBlend;
+        const launchFloor = this.spec.idleRpm + effectiveThrottle * launchBonus * launchBlend;
         const targetCoupled = Math.max(this.spec.idleRpm * 0.95, coupledRpm, launchFloor);
         this.rpm = THREE.MathUtils.lerp(
           this.rpm,
@@ -1347,10 +1370,20 @@ export class VehiclePhysics {
           : Infinity;
       const maxLen = restLen + this.spec.wheelRadius;
 
-      const isDriven = this.spec.isAwd || !w.isFront;
+      const isDriven = this.spec.isAwd || (this.spec.isFwd ? w.isFront : !w.isFront);
       let torqueShare = 0;
       if (this.spec.isAwd) {
         torqueShare = this.diffLock ? 0.25 : w.isFront ? 0.2 : 0.3;
+      } else if (this.spec.isFwd) {
+        if (!w.isFront) {
+          torqueShare = 0;
+        } else if (diffOpt.id === 'welded' || diffOpt.id === 'lsd') {
+          torqueShare = 0.5;
+        } else {
+          const turnSign = Math.sign(this.steerCurrent);
+          const isInner = (turnSign > 0 && w.isLeft) || (turnSign < 0 && !w.isLeft);
+          torqueShare = Math.abs(this.steerCurrent) > 0.08 ? (isInner ? 0.44 : 0.56) : 0.5;
+        }
       } else {
         if (w.isFront) {
           torqueShare = 0;

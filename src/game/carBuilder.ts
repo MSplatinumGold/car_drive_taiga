@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { CARGO_TEMPLATES, VEHICLE_SPECS } from './constants';
+import { buildBicycleRig } from './bikeBuilder';
+import { CARGO_TEMPLATES, VEHICLE_CATALOG, VEHICLE_SPECS } from './constants';
 import type { ProceduralTextureSet } from './textures';
 import type {
   CargoKind,
@@ -46,6 +47,8 @@ export interface CarRig {
   mirrorMat: THREE.MeshBasicMaterial;
   rackTopY: number;
   rackCenterZ: number;
+  isBicycle?: boolean;
+  setBikeVisuals?: (crankRad: number) => void;
   updateVisuals: (params: {
     snowCoat: number;
     lightMode: LightMode;
@@ -265,6 +268,158 @@ function createPillar(
   return mesh;
 }
 
+/**
+ * Боковина кузова с реальными полукруглыми вырезами колёсных арок (без CSG).
+ * Локальные координаты после rotateY(-PI/2): shapeX -> +Z, shapeY -> +Y, extrudeZ -> -X.
+ */
+function createWheelArchSideWall(
+  zRear: number,
+  zFront: number,
+  floorY: number,
+  beltY: number,
+  wheelCentersZ: number[],
+  archCenterY: number,
+  cutR: number,
+  thickness: number
+): THREE.ExtrudeGeometry {
+  const sorted = [...wheelCentersZ].sort((a, b) => a - b);
+  const shape = new THREE.Shape();
+  shape.moveTo(zRear, floorY);
+
+  for (const cz of sorted) {
+    const dy = floorY - archCenterY;
+    if (Math.abs(dy) >= cutR - 0.01) continue;
+    const dz = Math.sqrt(cutR * cutR - dy * dy);
+    const zStart = Math.max(zRear + 0.04, cz - dz);
+    const zEnd = Math.min(zFront - 0.04, cz + dz);
+    const startAng = Math.atan2(dy, -(cz - zStart));
+    const endAng = Math.atan2(dy, zEnd - cz);
+    shape.lineTo(zStart, floorY);
+    shape.absarc(cz, archCenterY, cutR, startAng, endAng, true);
+    shape.lineTo(zEnd, floorY);
+  }
+
+  shape.lineTo(zFront, floorY);
+  shape.lineTo(zFront, beltY);
+  shape.lineTo(zRear, beltY);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness,
+    bevelEnabled: false,
+    curveSegments: 14,
+  });
+  geo.rotateY(-Math.PI / 2);
+  return geo;
+}
+
+function createLicensePlateTexture(plateText: string, region: string): THREE.CanvasTexture | undefined {
+  if (typeof document === 'undefined') return undefined;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 60;
+  const ctx = c.getContext('2d');
+  if (!ctx) return undefined;
+  ctx.fillStyle = '#e5e7eb';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, c.width - 4, c.height - 4);
+  // Разделитель региона
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(190, 2, 3, c.height - 4);
+  // Основной номер
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 34px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(plateText, 97, 32);
+  // Регион
+  ctx.font = 'bold 24px monospace';
+  ctx.fillText(region, 223, 21);
+  // RUS + мини-триколор
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('RUS', 213, 44);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(230, 37, 17, 4);
+  ctx.fillStyle = '#2563eb';
+  ctx.fillRect(230, 41, 17, 4);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(230, 45, 17, 4);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createBadgeTexture(label: string): THREE.CanvasTexture | undefined {
+  if (typeof document === 'undefined') return undefined;
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 28;
+  const ctx = c.getContext('2d');
+  if (!ctx) return undefined;
+  ctx.fillStyle = '#1f2937';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(2, 2, c.width - 4, c.height - 4);
+  ctx.fillStyle = '#f1f5f9';
+  ctx.font = 'bold 18px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, c.width * 0.5, c.height * 0.52);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createTaxiCheckerTexture(): THREE.CanvasTexture | undefined {
+  if (typeof document === 'undefined') return undefined;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 32;
+  const ctx = c.getContext('2d');
+  if (!ctx) return undefined;
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = '#111827';
+  const sq = 16;
+  for (let x = 0; x < c.width / sq; x++) {
+    ctx.fillRect(x * sq, x % 2 === 0 ? 0 : sq, sq, sq);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createTaxiSignTexture(): THREE.CanvasTexture | undefined {
+  if (typeof document === 'undefined') return undefined;
+  const c = document.createElement('canvas');
+  c.width = 192;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (!ctx) return undefined;
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, c.width - 4, c.height - 4);
+  ctx.fillStyle = '#111827';
+  const sq = 12;
+  for (let i = 0; i < 4; i++) {
+    ctx.fillRect(10 + i * sq, i % 2 === 0 ? 18 : 30, sq, sq);
+    ctx.fillRect(c.width - 10 - (i + 1) * sq, i % 2 === 0 ? 18 : 30, sq, sq);
+  }
+  ctx.font = 'bold 24px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('Т', c.width * 0.5, c.height * 0.52);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function buildCarRig(
   vehicleId: VehicleId,
   owned: VehicleOwnedState,
@@ -272,15 +427,24 @@ export function buildCarRig(
   tex: ProceduralTextureSet,
   castShadows: boolean
 ): CarRig {
+  if (vehicleId === 'bicycle') {
+    return buildBicycleRig(owned, tier, tex, castShadows);
+  }
   const spec = VEHICLE_SPECS[vehicleId];
+  const isOka = vehicleId === 'oka';
+  const isZaz = vehicleId === 'zaz968m';
+  const isZhiguli = vehicleId === 'zhiguli';
+  const isVaz2109 = vehicleId === 'vaz2109';
+  const isVaz2104 = vehicleId === 'vaz2104';
   const isNiva = vehicleId === 'niva';
   const isUaz = vehicleId === 'uaz469';
   const isBuhanka = vehicleId === 'buhanka';
-  const isZil = vehicleId === 'zil131';
+  const isUral = vehicleId === 'ural4320';
   const isKamaz = vehicleId === 'kamaz4310';
-  const isTruck = isZil || isKamaz;
-  const hasRoundLights = isNiva || isUaz || isBuhanka || isZil;
+  const isTruck = isUral || isKamaz;
+  const hasRoundLights = isZaz || isNiva || isUaz || isBuhanka || isUral;
   const hasRearSpare = isNiva || isUaz || isBuhanka;
+  const isTaxi = owned.livery === 'taxi' && Boolean(VEHICLE_CATALOG[vehicleId].isTaxiEligible);
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
@@ -291,26 +455,139 @@ export function buildCarRig(
     return obj;
   };
 
-  // --- Shared Proportions (grounded right over wheels, ZERO floating gap!) ---
+  // --- Shared Proportions (синхронизировано с constants.ts и characterBuilder.ts!) ---
   const W = spec.bodyWidth;
   const halfW = W * 0.5;
-  const floorY = isKamaz ? 0.14 : isZil ? 0.1 : 0.04;
-  const beltY = isKamaz ? 1.24 : isZil ? 1.06 : isBuhanka ? 0.88 : isUaz ? 0.78 : isNiva ? 0.68 : 0.58;
-  const roofY = isKamaz ? 2.34 : isZil ? 1.98 : isBuhanka ? 1.72 : isUaz ? 1.56 : isNiva ? 1.38 : 1.18;
-  const frontZ = isKamaz ? 3.24 : isZil ? 2.98 : isBuhanka ? 2.12 : isUaz ? 1.92 : isNiva ? 1.82 : 2.02;
-  const rearZ = isKamaz ? -3.32 : isZil ? -3.02 : isBuhanka ? -2.14 : isUaz ? -1.96 : isNiva ? -1.82 : -2.02;
-  const cowlZ = isKamaz ? 3.04 : isZil ? 1.64 : isBuhanka ? 1.96 : isUaz ? 0.74 : isNiva ? 0.78 : 0.84;
-  const roofFrontZ = isKamaz ? 2.86 : isZil ? 1.36 : isBuhanka ? 1.74 : isUaz ? 0.44 : 0.24;
-  const roofRearZ = isKamaz ? 1.24 : isZil ? 0.16 : isBuhanka ? -1.96 : isUaz ? -1.78 : isNiva ? -1.56 : -0.96;
-  const rearGlassBottomZ = isKamaz ? 1.2 : isZil ? 0.14 : isBuhanka ? -2.1 : isUaz ? -1.9 : isNiva ? -1.78 : -1.3;
+  const floorY = isKamaz ? 0.14 : isUral ? 0.12 : 0.04;
+  const beltY = isKamaz ? 1.24 : isUral ? 1.08 : isBuhanka ? 0.88 : isUaz ? 0.78 : isNiva ? 0.68 : 0.58;
+  const roofY = isKamaz
+    ? 2.34
+    : isUral
+      ? 2.02
+      : isBuhanka
+        ? 1.72
+        : isUaz
+          ? 1.56
+          : isNiva
+            ? 1.38
+            : isVaz2104
+              ? 1.24
+              : isOka
+                ? 1.2
+                : 1.18;
+  const frontZ = isKamaz
+    ? 3.24
+    : isUral
+      ? 3.06
+      : isBuhanka
+        ? 2.12
+        : isUaz
+          ? 1.92
+          : isNiva
+            ? 1.82
+            : isOka
+              ? 1.58
+              : isZaz
+                ? 1.86
+                : isVaz2109
+                  ? 1.98
+                  : 2.02;
+  const rearZ = isKamaz
+    ? -3.32
+    : isUral
+      ? -3.1
+      : isBuhanka
+        ? -2.14
+        : isUaz
+          ? -1.96
+          : isNiva
+            ? -1.82
+            : isOka
+              ? -1.58
+              : isZaz
+                ? -1.86
+                : isVaz2109
+                  ? -1.98
+                  : -2.02;
+  const cowlZ = isKamaz
+    ? 3.04
+    : isUral
+      ? 1.66
+      : isBuhanka
+        ? 1.96
+        : isUaz
+          ? 0.74
+          : isNiva
+            ? 0.78
+            : isOka
+              ? 0.66
+              : isZaz
+                ? 0.76
+                : isVaz2109
+                  ? 0.8
+                  : 0.84;
+  const roofFrontZ = isKamaz
+    ? 2.86
+    : isUral
+      ? 1.38
+      : isBuhanka
+        ? 1.74
+        : isUaz
+          ? 0.44
+          : isOka
+            ? 0.16
+            : isVaz2109
+              ? 0.22
+              : 0.24;
+  const roofRearZ = isKamaz
+    ? 1.24
+    : isUral
+      ? 0.16
+      : isBuhanka
+        ? -1.96
+        : isUaz
+          ? -1.78
+          : isNiva
+            ? -1.56
+            : isVaz2104
+              ? -1.76
+              : isOka
+                ? -1.32
+                : isVaz2109
+                  ? -1.42
+                  : isZaz
+                    ? -0.82
+                    : -0.96;
+  const rearGlassBottomZ = isKamaz
+    ? 1.2
+    : isUral
+      ? 0.14
+      : isBuhanka
+        ? -2.1
+        : isUaz
+          ? -1.9
+          : isNiva
+            ? -1.78
+            : isVaz2104
+              ? -1.96
+              : isOka
+                ? -1.52
+                : isVaz2109
+                  ? -1.82
+                  : isZaz
+                    ? -1.14
+                    : -1.3;
   const frontMidZ = (frontZ + cowlZ) * 0.5;
   const frontLen = Math.max(0.24, frontZ - cowlZ);
-  const driverX = isTruck ? halfW * 0.52 : 0.33;
+  const driverX = isTruck ? halfW * 0.52 : isOka ? 0.29 : 0.33;
+  const archCenterY = -0.02;
+  const archCutR = spec.wheelRadius + 0.085;
+  const innerTubW = isTruck ? W - 0.14 : Math.max(0.65, Math.min(W - 0.22, spec.trackWidth - spec.wheelWidth - 0.18));
 
   // Materials
   const paintMat = track(
     makeMat(tier, {
-      color: owned.color,
+      color: isTaxi ? '#eab308' : owned.color,
       roughness: 0.42,
       metalness: 0.28,
       clearcoat: 0.44,
@@ -333,11 +610,11 @@ export function buildCarRig(
   const glassMat = track(
     makeMat(tier, {
       color: 0x7099b8,
-      roughness: 0.12,
-      metalness: 0.08,
-      envMapIntensity: 0.35,
+      roughness: 0.1,
+      metalness: 0.14,
+      envMapIntensity: 0.45,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.34,
       side: THREE.DoubleSide,
     })
   );
@@ -371,9 +648,9 @@ export function buildCarRig(
     return mesh;
   };
 
-  // 1. Lower floor pan & frame rails (dark underbody visible above axles!)
+  // 1. Нижнее днище (уже ширины колеи, чтобы не перекрывать ниши колёсных арок)
   const floorPan = new THREE.Mesh(
-    track(new THREE.BoxGeometry(W - 0.14, 0.12, frontZ - rearZ - 0.12)),
+    track(new THREE.BoxGeometry(innerTubW, 0.12, frontZ - rearZ - 0.12)),
     underMat
   );
   floorPan.position.set(0, floorY, (frontZ + rearZ) * 0.5);
@@ -424,61 +701,96 @@ export function buildCarRig(
       }
     }
   } else {
-    const hoodW = isZil ? W * 0.58 : W;
-    addBodyBox(hoodW, beltY - floorY - 0.02, frontLen, 0, (beltY + floorY) * 0.5, frontMidZ, paintMat);
+    const hoodW = isUral ? W * 0.58 : W;
+    // Внутренний моторный отсек сужен до innerTubW, чтобы оставить реальные полости под колёса
+    const innerHoodW = isUral ? hoodW : innerTubW;
+    addBodyBox(innerHoodW, beltY - floorY - 0.02, frontLen, 0, (beltY + floorY) * 0.5, frontMidZ, paintMat);
+    if (!isUral) {
+      // Верхняя полка крыльев над арками и передняя панель перед аркой
+      addBodyBox(W, 0.06, frontLen, 0, beltY - 0.03, frontMidZ, paintMat);
+      const frontApronDepth = Math.max(0.16, frontZ - (spec.wheelBase * 0.5 + archCutR));
+      addBodyBox(W, beltY - floorY, frontApronDepth, 0, (beltY + floorY) * 0.5, frontZ - frontApronDepth * 0.5, paintMat);
+    }
 
     // Slightly domed hood top plate
+    const hoodH = isUral ? 0.09 : 0.055;
+    const hoodTopY = beltY + (isUral ? 0.04 : 0.015);
+    const hoodTopZ = frontMidZ - 0.02;
+    const hoodAngle = isUaz ? 0.02 : isUral ? 0.045 : isVaz2109 ? 0.065 : isOka ? 0.055 : 0.035;
     const hoodTop = new THREE.Mesh(
-      track(new THREE.BoxGeometry(hoodW - 0.14, isZil ? 0.09 : 0.055, frontLen - 0.12)),
+      track(new THREE.BoxGeometry(hoodW - 0.14, hoodH, frontLen - 0.12)),
       paintMat
     );
-    hoodTop.position.set(0, beltY + (isZil ? 0.04 : 0.015), frontMidZ - 0.02);
-    hoodTop.rotation.x = isUaz ? 0.02 : isZil ? 0.045 : 0.035;
+    hoodTop.position.set(0, hoodTopY, hoodTopZ);
+    hoodTop.rotation.x = hoodAngle;
     hoodTop.castShadow = castShadows;
     bodyGroup.add(hoodTop);
 
+    // Вычисляем реальную верхнюю кромку наклонённого капота в точке z, чтобы воздухозаборник и снег не пересекали металл
+    const hoodSurfaceY = (z: number) => hoodTopY + hoodH * 0.5 - (z - hoodTopZ) * Math.sin(hoodAngle);
+
     // Classic Soviet hood air vents
+    const ventZ = cowlZ + 0.15;
     const ventBar = new THREE.Mesh(
-      track(new THREE.BoxGeometry(isZil ? 0.62 : isUaz ? 0.56 : 0.46, 0.02, 0.16)),
+      track(new THREE.BoxGeometry(isUral ? 0.62 : isUaz ? 0.56 : 0.46, 0.018, 0.14)),
       darkTrimMat
     );
-    ventBar.position.set(0, beltY + (isZil ? 0.08 : 0.045), cowlZ + 0.16);
+    ventBar.position.set(0, hoodSurfaceY(ventZ) + 0.008, ventZ);
+    ventBar.rotation.x = hoodAngle;
     bodyGroup.add(ventBar);
 
-    if (isUaz || isZil) {
-      const rib = new THREE.Mesh(track(new THREE.BoxGeometry(isZil ? 0.24 : 0.18, 0.035, frontLen - 0.22)), paintMat);
-      rib.position.set(0, beltY + (isZil ? 0.09 : 0.045), frontMidZ);
+    if (isUaz || isUral) {
+      const rib = new THREE.Mesh(track(new THREE.BoxGeometry(isUral ? 0.24 : 0.18, 0.035, frontLen - 0.22)), paintMat);
+      rib.position.set(0, beltY + (isUral ? 0.09 : 0.045), frontMidZ);
       bodyGroup.add(rib);
     }
 
-    if (isZil) {
-      // Iconic wide ZIL-131 military flared front fenders over front wheels!
+    if (isUral) {
+      // Широкие армейские крылья Урал-4320 с зазором над большими внедорожными колёсами
       for (const sx of [-1, 1]) {
         const fenderTop = new THREE.Mesh(
           track(new THREE.BoxGeometry(0.52, 0.12, frontLen - 0.08)),
           paintMat
         );
-        fenderTop.position.set(sx * (halfW - 0.26), beltY - 0.26, frontMidZ - 0.02);
+        fenderTop.position.set(sx * (halfW - 0.26), beltY - 0.22, frontMidZ - 0.02);
         fenderTop.castShadow = castShadows;
         bodyGroup.add(fenderTop);
         const fenderLip = new THREE.Mesh(
-          track(new THREE.BoxGeometry(0.09, 0.34, frontLen - 0.12)),
+          track(new THREE.BoxGeometry(0.08, 0.26, frontLen - 0.12)),
           paintMat
         );
-        fenderLip.position.set(sx * (halfW - 0.04), beltY - 0.4, frontMidZ - 0.02);
+        fenderLip.position.set(sx * (halfW - 0.04), beltY - 0.34, frontMidZ - 0.02);
         bodyGroup.add(fenderLip);
       }
     }
   }
 
   // 3. Rear trunk / cargo bay lower tub (or full Soviet wooden flatbed bed for trucks!)
-  const rearTubFrontZ = isKamaz ? 1.18 : isZil ? 0.12 : isBuhanka ? rearGlassBottomZ + 0.16 : isUaz ? -1.68 : isNiva ? rearGlassBottomZ + 0.25 : -1.15;
+  const rearTubFrontZ = isKamaz
+    ? 1.18
+    : isUral
+      ? 0.12
+      : isBuhanka
+        ? rearGlassBottomZ + 0.16
+        : isUaz
+          ? -1.68
+          : isVaz2104
+            ? rearGlassBottomZ + 0.2
+            : isOka
+              ? rearGlassBottomZ + 0.16
+              : isVaz2109
+                ? rearGlassBottomZ + 0.24
+                : isNiva
+                  ? rearGlassBottomZ + 0.25
+                  : isZaz
+                    ? -1.12
+                    : -1.15;
   if (isTruck) {
     // Solid steel ladder frame rails spanning under cab & cargo bed
     const bedFrontZ = rearTubFrontZ - 0.12;
     const bedLen = bedFrontZ - rearZ;
     const bedMidZ = (bedFrontZ + rearZ) * 0.5;
-    const bedY = isKamaz ? 0.86 : 0.72;
+    const bedY = isKamaz ? 0.86 : 0.78;
     const woodMat = track(
       makeMat(tier, {
         color: isKamaz ? 0x5c4734 : 0x4b5336,
@@ -504,7 +816,7 @@ export function buildCarRig(
     deck.receiveShadow = castShadows;
     bodyGroup.add(deck);
     // Side slatted wooden cargo walls + steel corner stakes
-    const wallH = isKamaz ? 0.88 : 0.74;
+    const wallH = isKamaz ? 0.88 : 0.78;
     for (const sx of [-1, 1]) {
       const sideWall = new THREE.Mesh(
         track(new THREE.BoxGeometry(0.08, wallH, bedLen - 0.04)),
@@ -526,7 +838,7 @@ export function buildCarRig(
       }
       // Side steel diesel fuel tank & toolbox under bed
       const tank = new THREE.Mesh(
-        track(new THREE.BoxGeometry(0.46, 0.36, isKamaz ? 1.1 : 0.86)),
+        track(new THREE.BoxGeometry(0.46, 0.36, isKamaz ? 1.1 : 0.92)),
         underMat
       );
       tank.position.set(sx * (halfW - 0.28), floorY + 0.28, isKamaz ? 0.45 : -0.15);
@@ -566,54 +878,156 @@ export function buildCarRig(
   } else {
     const rearLen = Math.max(0.24, rearTubFrontZ - rearZ);
     const rearMidZ = (rearTubFrontZ + rearZ) * 0.5;
-    addBodyBox(W, beltY - floorY, rearLen, 0, (beltY + floorY) * 0.5, rearMidZ, paintMat);
+    // Внутренний багажник сужен до innerTubW; верхняя полка и задний фартук перекрывают ширину вне арок
+    addBodyBox(innerTubW, beltY - floorY, rearLen, 0, (beltY + floorY) * 0.5, rearMidZ, paintMat);
+    addBodyBox(W, 0.06, rearLen, 0, beltY - 0.03, rearMidZ, paintMat);
+    const rearApronDepth = Math.max(0.18, (-spec.wheelBase * 0.5 - archCutR) - rearZ);
+    addBodyBox(W, beltY - floorY, rearApronDepth, 0, (beltY + floorY) * 0.5, rearZ + rearApronDepth * 0.5, paintMat);
+
+    // ЗАЗ-968М: заднемоторные боковые воздухозаборники («уши»/жабры) и решётка охлаждения на капоте
+    if (isZaz) {
+      for (const sx of [-1, 1]) {
+        const ear = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.06, 0.2, 0.42)),
+          darkTrimMat
+        );
+        ear.position.set(sx * (halfW + 0.014), beltY - 0.14, -1.28);
+        bodyGroup.add(ear);
+        for (let k = -1; k <= 1; k++) {
+          const fin = new THREE.Mesh(
+            track(new THREE.BoxGeometry(0.072, 0.022, 0.36)),
+            paintMat
+          );
+          fin.position.set(sx * (halfW + 0.018), beltY - 0.14 + k * 0.055, -1.28);
+          bodyGroup.add(fin);
+        }
+      }
+      for (let i = 0; i < 4; i++) {
+        const louver = new THREE.Mesh(
+          track(new THREE.BoxGeometry(W * 0.56, 0.016, 0.055)),
+          darkTrimMat
+        );
+        louver.position.set(0, beltY + 0.008, rearZ + 0.18 + i * 0.1);
+        bodyGroup.add(louver);
+      }
+    }
   }
 
-  // 4. Lower cabin doors (left & right walls — HOLLOW INSIDE so driver sits in open air!)
+  // 4. Lower cabin doors & side fenders (с реальными вырезами колёсных арок на !isTruck)
   const doorLen = cowlZ - rearTubFrontZ + 0.04;
   const doorMidZ = (cowlZ + rearTubFrontZ) * 0.5;
   const doorH = beltY - floorY;
   const doorThick = 0.11;
-  for (const sx of [-1, 1]) {
-    addBodyBox(
-      doorThick,
-      doorH,
-      doorLen,
-      sx * (halfW - doorThick * 0.5),
-      floorY + doorH * 0.5,
-      doorMidZ,
-      paintMat
-    );
+  const sideWallGeo = !isTruck
+    ? track(
+        createWheelArchSideWall(
+          rearZ,
+          frontZ,
+          floorY,
+          beltY,
+          [-spec.wheelBase * 0.5, spec.wheelBase * 0.5],
+          archCenterY,
+          archCutR,
+          doorThick
+        )
+      )
+    : null;
+  const wellLinerMat = track(
+    makeMat(tier, { color: 0x0f1318, roughness: 0.96, metalness: 0.05, envMapIntensity: 0.04, side: THREE.DoubleSide })
+  );
+  const wellLinerW = Math.max(0.08, halfW - innerTubW * 0.5 - 0.012);
+  const wellLinerGeo = !isTruck
+    ? track(new THREE.CylinderGeometry(archCutR - 0.008, archCutR - 0.008, wellLinerW, 14, 1, true, 0, Math.PI))
+    : null;
+  if (wellLinerGeo) {
+    wellLinerGeo.rotateZ(Math.PI / 2);
+  }
 
-    // Classic side chrome molding strip (cars only)
-    if (!isTruck) {
-      const strip = new THREE.Mesh(
-        track(new THREE.BoxGeometry(0.025, 0.032, frontZ - rearZ - 0.18)),
-        chromeMat
+  for (const sx of [-1, 1]) {
+    if (sideWallGeo) {
+      const sideMesh = new THREE.Mesh(sideWallGeo, paintMat);
+      // После rotateY(-PI/2) толщина уходит в -X, поэтому правый борт (-halfW) сдвигаем на +doorThick
+      sideMesh.position.x = sx > 0 ? halfW : -halfW + doorThick;
+      sideMesh.castShadow = castShadows;
+      sideMesh.receiveShadow = castShadows;
+      bodyGroup.add(sideMesh);
+
+      // Тёмные подкрылки внутри каждой ниши колеса (rotateZ уже ставит дугу в верхнюю полусферу +Y)
+      for (const wz of [spec.wheelBase * 0.5, -spec.wheelBase * 0.5]) {
+        const liner = new THREE.Mesh(wellLinerGeo!, wellLinerMat);
+        liner.position.set(sx * (innerTubW * 0.5 + wellLinerW * 0.5), archCenterY, wz);
+        bodyGroup.add(liner);
+      }
+    } else {
+      addBodyBox(
+        doorThick,
+        doorH,
+        doorLen,
+        sx * (halfW - doorThick * 0.5),
+        floorY + doorH * 0.5,
+        doorMidZ,
+        paintMat
       );
-      strip.position.set(sx * (halfW + 0.01), beltY - 0.14, (frontZ + rearZ) * 0.5);
-      bodyGroup.add(strip);
     }
 
-    // Door handle
-    const handle = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.032, 0.032, 0.15)),
-      darkTrimMat
-    );
-    handle.position.set(sx * (halfW + 0.014), beltY - 0.08, isKamaz ? 1.88 : isZil ? 0.62 : isNiva ? -0.15 : 0.05);
-    bodyGroup.add(handle);
+    // Молдинг между колёсными арками, чтобы не прорезал чёрные расширители крыльев
+    if (!isTruck) {
+      const stripLen = Math.max(0.4, spec.wheelBase - (spec.wheelRadius + 0.13) * 2);
+      const strip = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.022, 0.028, stripLen)),
+        isZhiguli || isOka || isVaz2109 || isVaz2104 ? darkTrimMat : chromeMat
+      );
+      strip.position.set(sx * (halfW + 0.008), beltY - 0.14, 0);
+      bodyGroup.add(strip);
 
-    // Black rocker sill strip
-    const sillLen = isTruck ? doorLen : frontZ - rearZ - 0.24;
+      // Шашечная полоса такси на дверях (между арками)
+      if (isTaxi) {
+        const checkerTex = createTaxiCheckerTexture();
+        if (checkerTex) {
+          track(checkerTex);
+          checkerTex.repeat.set(Math.max(2, Math.round(stripLen * 3)), 1);
+          const checkerMat = track(
+            makeMat(tier, { color: 0xffffff, map: checkerTex, roughness: 0.45, metalness: 0.1 })
+          );
+          const taxiBand = new THREE.Mesh(
+            track(new THREE.BoxGeometry(0.026, 0.088, stripLen)),
+            checkerMat
+          );
+          taxiBand.position.set(sx * (halfW + 0.01), beltY - 0.21, 0);
+          bodyGroup.add(taxiBand);
+        }
+      }
+    }
+
+    // Дверные ручки (4-дверные ВАЗ-2105/2109/2104 и УАЗ-469 получают обе пары)
+    const handleZs =
+      isZhiguli || isVaz2104
+        ? [-0.08, -0.9]
+        : isVaz2109
+          ? [-0.06, -0.88]
+          : isUaz
+            ? [-0.06, -0.84]
+            : [isKamaz ? 1.88 : isUral ? 0.62 : isOka ? -0.14 : isZaz ? -0.12 : isNiva ? -0.15 : 0.05];
+    for (const hz of handleZs) {
+      const handle = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.03, 0.028, 0.14)),
+        darkTrimMat
+      );
+      handle.position.set(sx * (halfW + 0.012), beltY - 0.08, hz);
+      bodyGroup.add(handle);
+    }
+
+    // Порог (на машинах с вырезами — строго МЕЖДУ колёсными арками, не режет шины!)
+    const sillLen = isTruck ? doorLen : Math.max(0.3, spec.wheelBase - archCutR * 2 + 0.02);
     const sill = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.09, 0.12, sillLen)),
+      track(new THREE.BoxGeometry(0.09, 0.11, sillLen)),
       darkTrimMat
     );
-    sill.position.set(sx * (halfW - 0.02), floorY + 0.02, isTruck ? doorMidZ : (frontZ + rearZ) * 0.5);
+    sill.position.set(sx * (halfW - 0.02), floorY + 0.02, isTruck ? doorMidZ : 0);
     bodyGroup.add(sill);
 
     // Rubber mudflaps behind each wheel
-    for (const wz of [spec.wheelBase * 0.5 - spec.wheelRadius - 0.08, -spec.wheelBase * 0.5 - spec.wheelRadius - 0.06]) {
+    for (const wz of [spec.wheelBase * 0.5 - spec.wheelRadius - 0.09, -spec.wheelBase * 0.5 - spec.wheelRadius - 0.07]) {
       const flap = new THREE.Mesh(
         track(new THREE.BoxGeometry(0.24, 0.24, 0.03)),
         underMat
@@ -622,30 +1036,30 @@ export function buildCarRig(
       bodyGroup.add(flap);
     }
 
-    // Sculpted wheel arch fender flares
+    // Sculpted wheel arch fender flares (по краю выреза)
     for (const wz of [spec.wheelBase * 0.5, -spec.wheelBase * 0.5]) {
       const arch = new THREE.Mesh(
         track(
           new THREE.TorusGeometry(
-            spec.wheelRadius + 0.075,
-            0.055,
+            spec.wheelRadius + 0.082,
+            0.044,
             6,
-            14,
+            16,
             Math.PI
           )
         ),
         darkTrimMat
       );
       arch.rotation.y = Math.PI / 2;
-      arch.position.set(sx * (halfW + 0.01), -0.02, wz);
+      arch.position.set(sx * (halfW + 0.008), archCenterY, wz);
       bodyGroup.add(arch);
     }
   }
 
   // Interior seats (visible through clear glass!)
-  const seatBaseZ = isKamaz ? 1.98 : isZil ? 0.56 : isBuhanka ? 1.18 : -0.08;
-  const seatGeo = track(new THREE.BoxGeometry(0.46, 0.48, 0.12));
-  const cushionGeo = track(new THREE.BoxGeometry(0.46, 0.12, 0.44));
+  const seatBaseZ = isKamaz ? 1.98 : isUral ? 0.56 : isBuhanka ? 1.18 : isOka ? -0.14 : -0.08;
+  const seatGeo = track(new THREE.BoxGeometry(isOka ? 0.42 : 0.46, 0.48, 0.12));
+  const cushionGeo = track(new THREE.BoxGeometry(isOka ? 0.42 : 0.46, 0.12, 0.44));
   for (const sx of [-driverX, driverX]) {
     const back = new THREE.Mesh(seatGeo, interiorMat);
     back.position.set(sx, floorY + (isTruck ? 0.62 : 0.44), seatBaseZ);
@@ -661,7 +1075,11 @@ export function buildCarRig(
       track(new THREE.BoxGeometry(W - 0.28, 0.44, 0.16)),
       interiorMat
     );
-    bench.position.set(0, floorY + 0.42, isBuhanka ? -0.42 : isUaz ? -0.88 : isNiva ? -0.92 : -0.78);
+    bench.position.set(
+      0,
+      floorY + 0.42,
+      isBuhanka ? -0.42 : isUaz ? -0.88 : isNiva ? -0.92 : isOka ? -0.68 : isZaz ? -0.74 : -0.78
+    );
     bodyGroup.add(bench);
     if (isBuhanka) {
       const bench2 = bench.clone();
@@ -705,7 +1123,7 @@ export function buildCarRig(
     );
     if (!isTruck) {
       // B-pillar (door frame center)
-      const bz = isBuhanka ? 0.85 : isUaz ? -0.25 : isNiva ? -0.45 : -0.25;
+      const bz = isBuhanka ? 0.85 : isUaz ? -0.25 : isNiva ? -0.45 : isOka ? -0.35 : isZaz ? -0.22 : -0.25;
       bodyGroup.add(
         createPillar(
           new THREE.Vector3(sx * (halfW - 0.05), beltY, bz),
@@ -715,7 +1133,7 @@ export function buildCarRig(
         )
       );
     }
-    if (isBuhanka || isZil || isKamaz) {
+    if (isBuhanka || isUral || isKamaz) {
       if (isBuhanka) {
         // Extra middle pillars for classic Buhanka 3-bay van windows!
         for (const vz of [-0.15, -1.12]) {
@@ -729,7 +1147,7 @@ export function buildCarRig(
           );
         }
       }
-      // Classic center divider bar in split Buhanka/ZIL/KamAZ windshield
+      // Classic center divider bar in split Buhanka/Ural/KamAZ windshield
       if (sx === -1) {
         const splitBar = new THREE.Mesh(
           track(new THREE.BoxGeometry(0.055, roofY - beltY, 0.055)),
@@ -739,13 +1157,13 @@ export function buildCarRig(
         splitBar.rotation.x = -Math.atan2(cowlZ - roofFrontZ, roofY - beltY);
         bodyGroup.add(splitBar);
       }
-    } else if (isUaz) {
-      const mUaz = -1.05;
+    } else if (isUaz || isVaz2104) {
+      const mPillarZ = isVaz2104 ? -1.04 : -1.05;
       bodyGroup.add(
         createPillar(
-          new THREE.Vector3(sx * (halfW - 0.05), beltY, mUaz),
-          new THREE.Vector3(sx * (roofW * 0.5 - 0.03), roofY - 0.01, mUaz),
-          pThick * 1.15,
+          new THREE.Vector3(sx * (halfW - 0.05), beltY, mPillarZ),
+          new THREE.Vector3(sx * (roofW * 0.5 - 0.03), roofY - 0.01, mPillarZ),
+          pThick * (isVaz2104 ? 0.95 : 1.15),
           paintMat
         )
       );
@@ -755,7 +1173,7 @@ export function buildCarRig(
       createPillar(
         new THREE.Vector3(sx * (halfW - 0.05), beltY, rearGlassBottomZ),
         new THREE.Vector3(sx * (roofW * 0.5 - 0.03), roofY - 0.01, roofRearZ + 0.03),
-        isTruck || isBuhanka || isUaz || isNiva ? pThick * 1.6 : pThick * 1.35,
+        isTruck || isBuhanka || isUaz || isNiva || isVaz2104 ? pThick * 1.6 : pThick * 1.35,
         paintMat
       )
     );
@@ -783,16 +1201,36 @@ export function buildCarRig(
   wsGlass.renderOrder = 2;
   bodyGroup.add(wsGlass);
 
-  // Rear window glass
+  // Rear window glass + чёрный резиновый уплотнитель по периметру
   const rwA = new THREE.Vector3(0, beltY, rearGlassBottomZ);
   const rwB = new THREE.Vector3(0, roofY - 0.01, roofRearZ + 0.03);
+  const rwLen = rwA.distanceTo(rwB);
+  const rwW = roofW - 0.1;
+  const rwRotX = Math.atan2(roofRearZ - rearGlassBottomZ, roofY - beltY);
   const rwGlass = new THREE.Mesh(
-    track(new THREE.PlaneGeometry(roofW - 0.1, rwA.distanceTo(rwB) - 0.02)),
+    track(new THREE.PlaneGeometry(rwW, rwLen - 0.02)),
     glassMat
   );
   rwGlass.position.addVectors(rwA, rwB).multiplyScalar(0.5);
-  rwGlass.rotation.x = Math.atan2(roofRearZ - rearGlassBottomZ, roofY - beltY);
+  rwGlass.rotation.x = rwRotX;
+  rwGlass.renderOrder = 2;
   bodyGroup.add(rwGlass);
+  if (isZhiguli || isVaz2104 || isVaz2109 || isOka) {
+    const rwSealGroup = new THREE.Group();
+    rwSealGroup.position.copy(rwGlass.position);
+    rwSealGroup.rotation.x = rwRotX;
+    for (const sy of [-1, 1]) {
+      const hBar = new THREE.Mesh(track(new THREE.BoxGeometry(rwW + 0.05, 0.032, 0.028)), darkTrimMat);
+      hBar.position.set(0, sy * (rwLen * 0.5 - 0.01), -0.006);
+      rwSealGroup.add(hBar);
+    }
+    for (const sx of [-1, 1]) {
+      const vBar = new THREE.Mesh(track(new THREE.BoxGeometry(0.032, rwLen, 0.028)), darkTrimMat);
+      vBar.position.set(sx * (rwW * 0.5 + 0.01), 0, -0.006);
+      rwSealGroup.add(vBar);
+    }
+    bodyGroup.add(rwSealGroup);
+  }
 
   // Боковые стёкла трапецией по осям стоек A и C (не выступают за наклонённые стойки и повторяют завал крыши)
   const _swBotF = new THREE.Vector3();
@@ -837,43 +1275,93 @@ export function buildCarRig(
   bodyGroup.add(roofSnow);
 
   if (!isBuhanka && !isKamaz) {
-    const hoodSnowW = isZil ? W * 0.58 - 0.2 : W - 0.26;
+    const hoodSnowW = isUral ? W * 0.58 - 0.2 : W - 0.28;
+    const hoodH = isUral ? 0.09 : 0.055;
+    const hoodTopY = beltY + (isUral ? 0.04 : 0.015);
+    const hoodTopZ = frontMidZ - 0.02;
+    const hoodAngle = isUaz ? 0.02 : isUral ? 0.045 : isVaz2109 ? 0.065 : isOka ? 0.055 : 0.035;
+    const snowRearZ = cowlZ + 0.28;
+    const snowFrontZ = frontZ - 0.16;
+    const snowLen = Math.max(0.2, snowFrontZ - snowRearZ);
+    const snowMidZ = (snowFrontZ + snowRearZ) * 0.5;
+    const hoodSnowY = hoodTopY + hoodH * 0.5 - (snowMidZ - hoodTopZ) * Math.sin(hoodAngle) + 0.008;
     const hoodSnow = new THREE.Mesh(
-      track(new THREE.BoxGeometry(hoodSnowW, 0.024, Math.max(0.2, frontLen - 0.28))),
+      track(new THREE.BoxGeometry(hoodSnowW, 0.014, snowLen)),
       snowOverlayMat
     );
-    hoodSnow.position.set(0, beltY + (isZil ? 0.095 : 0.052), frontMidZ);
-    hoodSnow.rotation.x = 0.035;
+    hoodSnow.position.set(0, hoodSnowY, snowMidZ);
+    hoodSnow.rotation.x = hoodAngle;
     bodyGroup.add(hoodSnow);
   }
 
   // --- Front Grille, Headlights, Blinkers & Bumpers ---
-  const grilleY = isKamaz ? 0.62 : isZil ? 0.68 : isBuhanka ? 0.52 : isUaz ? 0.5 : isNiva ? 0.42 : 0.36;
-  const grille = new THREE.Mesh(
-    track(
-      new THREE.BoxGeometry(
-        W * (isKamaz ? 0.78 : isZil ? 0.54 : isBuhanka ? 0.62 : 0.86),
-        isKamaz || isZil ? 0.44 : isNiva || isUaz ? 0.26 : 0.2,
-        0.055
-      )
-    ),
-    darkTrimMat
-  );
-  grille.position.set(0, grilleY, frontZ + 0.01);
-  bodyGroup.add(grille);
+  const grilleY = isKamaz ? 0.62 : isUral ? 0.68 : isBuhanka ? 0.52 : isUaz ? 0.5 : isNiva ? 0.42 : 0.36;
+  if (!isZaz) {
+    const grille = new THREE.Mesh(
+      track(
+        new THREE.BoxGeometry(
+          W * (isKamaz ? 0.78 : isUral ? 0.54 : isBuhanka ? 0.62 : isOka || isVaz2109 ? 0.56 : 0.86),
+          isKamaz || isUral ? 0.44 : isNiva || isUaz ? 0.26 : isOka || isVaz2109 ? 0.13 : 0.2,
+          0.055
+        )
+      ),
+      darkTrimMat
+    );
+    grille.position.set(0, grilleY, frontZ + 0.01);
+    bodyGroup.add(grille);
+  } else {
+    // ЗАЗ-968М: спереди нет радиатора — тонкая хромированная планка между круглыми фарами
+    const zazTrim = new THREE.Mesh(
+      track(new THREE.BoxGeometry(W * 0.48, 0.026, 0.04)),
+      chromeMat
+    );
+    zazTrim.position.set(0, grilleY, frontZ + 0.012);
+    bodyGroup.add(zazTrim);
+  }
 
-  // Horizontal chrome grille slats (or vertical military slots on UAZ-469 / ZIL-131!)
-  if (isUaz || isZil) {
-    const slotCount = isZil ? 4 : 3;
+  // Horizontal chrome grille slats (or vertical military slots on UAZ-469 / Ural-4320!)
+  if (isUaz || isUral) {
+    const slotCount = isUral ? 4 : 3;
     for (let i = -slotCount; i <= slotCount; i++) {
       const slat = new THREE.Mesh(
-        track(new THREE.BoxGeometry(isZil ? 0.042 : 0.026, isZil ? 0.38 : 0.22, 0.065)),
-        isZil ? paintMat : darkTrimMat
+        track(new THREE.BoxGeometry(isUral ? 0.042 : 0.026, isUral ? 0.38 : 0.22, 0.065)),
+        isUral ? paintMat : darkTrimMat
       );
-      slat.position.set(i * (isZil ? 0.13 : 0.085), grilleY, frontZ + 0.016);
+      slat.position.set(i * (isUral ? 0.13 : 0.085), grilleY, frontZ + 0.016);
       bodyGroup.add(slat);
     }
-  } else {
+  } else if (isZhiguli || isVaz2104) {
+    // Аутентичная чёрная пластиковая решётка ВАЗ-2105/2104 с вертикальными рёбрами и эмблемой
+    for (const gy of [-0.052, 0, 0.052]) {
+      const slat = new THREE.Mesh(
+        track(new THREE.BoxGeometry(W * 0.42, 0.014, 0.06)),
+        underMat
+      );
+      slat.position.set(0, grilleY + gy, frontZ + 0.015);
+      bodyGroup.add(slat);
+    }
+    const emblemBase = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.044, 0.064, 0.066)),
+      chromeMat
+    );
+    emblemBase.position.set(0, grilleY, frontZ + 0.018);
+    bodyGroup.add(emblemBase);
+    const emblemCore = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.026, 0.046, 0.07)),
+      track(makeMat(tier, { color: 0xb91c1c, roughness: 0.42 }))
+    );
+    emblemCore.position.set(0, grilleY, frontZ + 0.018);
+    bodyGroup.add(emblemCore);
+  } else if (isOka || isVaz2109) {
+    for (const gy of [-0.032, 0.032]) {
+      const slat = new THREE.Mesh(
+        track(new THREE.BoxGeometry(W * 0.5, 0.012, 0.06)),
+        underMat
+      );
+      slat.position.set(0, grilleY + gy, frontZ + 0.015);
+      bodyGroup.add(slat);
+    }
+  } else if (!isZaz) {
     for (const gy of isKamaz ? [-0.14, -0.05, 0.04, 0.13] : [-0.05, 0, 0.05]) {
       const slat = new THREE.Mesh(
         track(new THREE.BoxGeometry(W * (isKamaz ? 0.72 : 0.52), isKamaz ? 0.028 : 0.014, 0.06)),
@@ -898,33 +1386,35 @@ export function buildCarRig(
   ) as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
 
   for (const sx of [-1, 1]) {
+    const hlX = isZhiguli || isVaz2104 ? W * 0.315 : isOka ? W * 0.33 : isVaz2109 ? W * 0.34 : W * 0.35;
+    const isRectDarkBezel = isZhiguli || isVaz2104 || isOka || isVaz2109;
     // Chrome bezel ring
     const bezel = new THREE.Mesh(
       hasRoundLights
         ? track(new THREE.CylinderGeometry(isBuhanka || isUaz ? 0.14 : 0.125, isBuhanka || isUaz ? 0.14 : 0.125, 0.05, 16))
-        : track(new THREE.BoxGeometry(0.28, 0.165, 0.05)),
-      chromeMat
+        : track(new THREE.BoxGeometry(isOka ? 0.21 : isVaz2109 ? 0.29 : isRectDarkBezel ? 0.255 : 0.28, isVaz2109 ? 0.14 : 0.165, 0.05)),
+      isRectDarkBezel ? darkTrimMat : chromeMat
     );
     if (hasRoundLights) bezel.rotation.x = Math.PI / 2;
-    bezel.position.set(sx * (W * 0.35), grilleY, frontZ + 0.015);
+    bezel.position.set(sx * hlX, grilleY, frontZ + 0.015);
     bodyGroup.add(bezel);
 
     const hl = hasRoundLights
       ? new THREE.Mesh(track(new THREE.CylinderGeometry(isBuhanka || isUaz ? 0.118 : 0.105, isBuhanka || isUaz ? 0.118 : 0.105, 0.06, 16)), headlightMat)
-      : new THREE.Mesh(track(new THREE.BoxGeometry(0.24, 0.135, 0.06)), headlightMat);
+      : new THREE.Mesh(track(new THREE.BoxGeometry(isOka ? 0.18 : isVaz2109 ? 0.255 : isRectDarkBezel ? 0.22 : 0.24, isVaz2109 ? 0.112 : 0.132, 0.06)), headlightMat);
     if (hasRoundLights) hl.rotation.x = Math.PI / 2;
-    hl.position.set(sx * (W * 0.35), grilleY, frontZ + 0.02);
+    hl.position.set(sx * hlX, grilleY, frontZ + 0.02);
     bodyGroup.add(hl);
 
-    // Turn signals
+    // Turn signals (разведены с окантовкой фары без перекрытия)
     const blink = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.11, 0.048, 0.04)),
+      track(new THREE.BoxGeometry(isRectDarkBezel ? 0.078 : 0.11, isRectDarkBezel ? 0.118 : 0.048, 0.045)),
       track(makeMat(tier, { color: 0xe67e22, roughness: 0.35 }))
     );
     blink.position.set(
-      sx * (hasRoundLights ? W * 0.34 : W * 0.44),
-      hasRoundLights ? grilleY + 0.18 : grilleY,
-      frontZ + 0.022
+      sx * (hasRoundLights ? W * 0.34 : isRectDarkBezel ? W * 0.43 : W * 0.44),
+      hasRoundLights ? grilleY + (isZaz ? -0.145 : 0.18) : grilleY,
+      frontZ + 0.02
     );
     bodyGroup.add(blink);
   }
@@ -975,89 +1465,215 @@ export function buildCarRig(
         })
   ) as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
 
+  const rearTurnMat = track(makeMat(tier, { color: 0xd97706, roughness: 0.32 }));
+  const rearFogMat = track(makeMat(tier, { color: 0xb91c1c, emissive: 0xef4444, emissiveIntensity: 0.22, roughness: 0.28 }));
   for (const sx of [-1, 1]) {
-    const tl = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.24, 0.14, 0.04)),
-      brakeLightMat
-    );
-    tl.position.set(sx * (W * 0.36), 0.38, rearZ - 0.015);
-    bodyGroup.add(tl);
+    if (isZhiguli) {
+      // Двухъярусный блок-фонарь ВАЗ-2105 по реальному фото:
+      // верхний ряд — сплошной красный; нижний ряд (от центра к краю) — красный, белый, оранжевый.
+      const housing = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.47, 0.185, 0.036)),
+        darkTrimMat
+      );
+      housing.position.set(sx * 0.54, 0.365, rearZ - 0.01);
+      bodyGroup.add(housing);
 
-    const rv = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.08, 0.09, 0.045)),
-      reverseLightMat
-    );
-    rv.position.set(sx * (W * 0.22), 0.38, rearZ - 0.018);
-    bodyGroup.add(rv);
+      // Верхняя широкая секция (габарит / стоп)
+      const tlTop = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.435, 0.074, 0.042)),
+        brakeLightMat
+      );
+      tlTop.position.set(sx * 0.54, 0.408, rearZ - 0.014);
+      bodyGroup.add(tlTop);
+
+      // Нижняя внутренняя (красная противотуманка / габарит)
+      const fogBot = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.11, 0.068, 0.042)),
+        rearFogMat
+      );
+      fogBot.position.set(sx * 0.378, 0.322, rearZ - 0.014);
+      bodyGroup.add(fogBot);
+
+      // Нижняя средняя (белый задний ход)
+      const rv = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.135, 0.068, 0.042)),
+        reverseLightMat
+      );
+      rv.position.set(sx * 0.512, 0.322, rearZ - 0.014);
+      bodyGroup.add(rv);
+
+      // Нижняя внешняя (оранжевый поворотник)
+      const turn = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.165, 0.068, 0.042)),
+        rearTurnMat
+      );
+      turn.position.set(sx * 0.674, 0.322, rearZ - 0.014);
+      bodyGroup.add(turn);
+    } else {
+      const tl = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.24, 0.14, 0.04)),
+        brakeLightMat
+      );
+      tl.position.set(sx * (W * 0.36), 0.38, rearZ - 0.015);
+      bodyGroup.add(tl);
+
+      const rv = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.08, 0.09, 0.045)),
+        reverseLightMat
+      );
+      rv.position.set(sx * (W * 0.22), 0.38, rearZ - 0.018);
+      bodyGroup.add(rv);
+    }
   }
 
-  // Bumpers: stock chrome vs heavy steel bullbar
+  // Детали крышки багажника (шов, замок, шильдик, ниша под номер)
+  if (isZhiguli || isVaz2104 || isVaz2109 || isOka || isZaz) {
+    const seam = new THREE.Mesh(track(new THREE.BoxGeometry(W - 0.06, 0.012, 0.016)), darkTrimMat);
+    seam.position.set(0, beltY - 0.055, rearZ - 0.008);
+    bodyGroup.add(seam);
+    const lockCyl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.018, 0.018, 0.022, 10)), chromeMat);
+    lockCyl.rotation.x = Math.PI / 2;
+    lockCyl.position.set(0, beltY - 0.095, rearZ - 0.01);
+    bodyGroup.add(lockCyl);
+    const badgeLabel = isZhiguli
+      ? 'LADA 2105'
+      : isVaz2104
+        ? 'LADA 2104'
+        : isVaz2109
+          ? 'LADA 2109'
+          : isOka
+            ? 'OKA 1111'
+            : 'ZAZ 968M';
+    const badgeTex = createBadgeTexture(badgeLabel);
+    if (badgeTex) track(badgeTex);
+    const badgeMat = track(
+      makeMat(tier, {
+        color: 0xffffff,
+        ...(badgeTex ? { map: badgeTex } : {}),
+        roughness: 0.4,
+        metalness: 0.5,
+      })
+    );
+    const badge = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, 0.036, 0.012)), badgeMat);
+    badge.position.set(-(W * 0.29), beltY - 0.095, rearZ - 0.009);
+    bodyGroup.add(badge);
+    if (isZhiguli) {
+      // Углублённая чёрная подложка под номер между фонарями
+      const niche = new THREE.Mesh(track(new THREE.BoxGeometry(0.56, 0.175, 0.014)), darkTrimMat);
+      niche.position.set(0, 0.365, rearZ - 0.007);
+      bodyGroup.add(niche);
+    }
+  }
+
+  // Bumpers: stock chrome / dark plastic (Ока, 2109) vs heavy steel bullbar
+  const stockBumperMat = isOka || isVaz2109 ? darkTrimMat : chromeMat;
   const bumperStock = new THREE.Group();
   const fBump = new THREE.Mesh(
     track(new THREE.BoxGeometry(W + 0.08, 0.11, 0.16)),
-    chromeMat
+    stockBumperMat
   );
   fBump.position.set(0, 0.16, frontZ + 0.08);
   bumperStock.add(fBump);
   const rBump = new THREE.Mesh(
     track(new THREE.BoxGeometry(W + 0.06, 0.1, 0.14)),
-    chromeMat
+    stockBumperMat
   );
   rBump.position.set(0, 0.16, rearZ - 0.07);
   bumperStock.add(rBump);
   bodyGroup.add(bumperStock);
 
   const bumperHeavy = new THREE.Group();
+  const heavyDepth = isTruck ? 0.2 : 0.15;
+  const heavyZ = frontZ + (isTruck ? 0.12 : 0.095);
+  const heavyH = isTruck ? 0.16 : 0.13;
   const hFront = new THREE.Mesh(
-    track(new THREE.BoxGeometry(W + 0.14, 0.16, 0.2)),
+    track(new THREE.BoxGeometry(W + (isTruck ? 0.14 : 0.09), heavyH, heavyDepth)),
     darkTrimMat
   );
-  hFront.position.set(0, 0.18, frontZ + 0.12);
+  hFront.position.set(0, isTruck ? 0.18 : 0.17, heavyZ);
   bumperHeavy.add(hFront);
+  const bullH = isZhiguli ? 0.26 : isTruck ? 0.44 : 0.36;
+  const bullCenterY = (isTruck ? 0.18 : 0.17) + heavyH * 0.4 + bullH * 0.5;
+  const bullX = isZhiguli ? 0.32 : 0.36;
+  const bullZ = heavyZ + heavyDepth * 0.35;
   const bullL = new THREE.Mesh(
-    track(new THREE.CylinderGeometry(0.028, 0.028, 0.44, 8)),
+    track(new THREE.CylinderGeometry(0.024, 0.024, bullH, 8)),
     darkTrimMat
   );
-  bullL.position.set(-0.34, 0.4, frontZ + 0.17);
+  bullL.position.set(-bullX, bullCenterY, bullZ);
   bumperHeavy.add(bullL);
   const bullR = bullL.clone();
-  bullR.position.x = 0.34;
+  bullR.position.x = bullX;
   bumperHeavy.add(bullR);
   const bullTop = new THREE.Mesh(
-    track(new THREE.CylinderGeometry(0.026, 0.026, 0.74, 8)),
+    track(new THREE.CylinderGeometry(0.022, 0.022, bullX * 2 + 0.04, 8)),
     darkTrimMat
   );
   bullTop.rotation.z = Math.PI / 2;
-  bullTop.position.set(0, 0.6, frontZ + 0.17);
+  bullTop.position.set(0, bullCenterY + bullH * 0.5, bullZ);
   bumperHeavy.add(bullTop);
-  bumperHeavy.add(rBump.clone());
+  // Задний силовой бампер тоже матовый чёрный, без несоответствия с передом
+  const hRear = new THREE.Mesh(
+    track(new THREE.BoxGeometry(W + 0.08, isTruck ? 0.14 : 0.115, 0.14)),
+    darkTrimMat
+  );
+  hRear.position.set(0, 0.165, rearZ - 0.07);
+  bumperHeavy.add(hRear);
+  // Тонкая алюминиевая вставка на заднем силовом бампере ВАЗ-2105 (как на оригинальном фото)
+  if (isZhiguli) {
+    const rTrim = new THREE.Mesh(track(new THREE.BoxGeometry(W + 0.04, 0.022, 0.022)), chromeMat);
+    rTrim.position.set(0, 0.215, rearZ - 0.135);
+    bumperHeavy.add(rTrim);
+  }
   bumperHeavy.visible = owned.upgrades.bumper;
   bumperStock.visible = !owned.upgrades.bumper;
   bodyGroup.add(bumperHeavy);
 
-  // License plates
-  const plateMat = track(makeMat(tier, { color: 0xd8dee6, roughness: 0.65, envMapIntensity: 0.1 }));
-  const plateFront = new THREE.Mesh(track(new THREE.BoxGeometry(0.44, 0.1, 0.02)), plateMat);
-  plateFront.position.set(0, 0.16, frontZ + 0.17);
+  // License plates с процедурным российским номером (передний вынесен на активный бампер)
+  const plateCode = isZhiguli ? 'Х841ТУ' : isOka ? 'А111ОУ' : isZaz ? 'К968МН' : isVaz2109 ? 'М209СР' : isVaz2104 ? 'Е204ТК' : 'Т432ГД';
+  const plateReg = isZhiguli ? '38' : isVaz2109 || isVaz2104 ? '77' : '54';
+  const plateTex = createLicensePlateTexture(plateCode, plateReg);
+  if (plateTex) track(plateTex);
+  const plateMat = track(
+    makeMat(tier, {
+      color: plateTex ? 0xffffff : 0xd8dee6,
+      ...(plateTex ? { map: plateTex } : {}),
+      roughness: 0.65,
+      envMapIntensity: 0.1,
+    })
+  );
+  const frontPlateZ = owned.upgrades.bumper ? heavyZ + heavyDepth * 0.5 + 0.012 : frontZ + 0.172;
+  const frontPlateFrame = new THREE.Mesh(track(new THREE.BoxGeometry(0.47, 0.118, 0.014)), darkTrimMat);
+  frontPlateFrame.position.set(0, isTruck ? 0.18 : 0.165, frontPlateZ - 0.004);
+  bodyGroup.add(frontPlateFrame);
+  const plateFront = new THREE.Mesh(track(new THREE.BoxGeometry(0.44, 0.098, 0.018)), plateMat);
+  plateFront.position.set(0, isTruck ? 0.18 : 0.165, frontPlateZ);
   bodyGroup.add(plateFront);
-  const plateRear = new THREE.Mesh(track(new THREE.BoxGeometry(0.44, 0.1, 0.02)), plateMat);
-  plateRear.position.set(isNiva ? -0.32 : 0, 0.38, rearZ - 0.025);
+  const rearPlateFrame = new THREE.Mesh(track(new THREE.BoxGeometry(0.47, 0.118, 0.014)), darkTrimMat);
+  rearPlateFrame.position.set(isNiva ? -0.32 : 0, 0.365, rearZ - 0.018);
+  bodyGroup.add(rearPlateFrame);
+  const plateRear = new THREE.Mesh(track(new THREE.BoxGeometry(0.44, 0.098, 0.018)), plateMat);
+  plateRear.position.set(isNiva ? -0.32 : 0, 0.365, rearZ - 0.026);
+  // Разворот текстуры заднего номера на -Z
+  plateRear.rotation.y = Math.PI;
   bodyGroup.add(plateRear);
 
-  // Side mirrors on slender stalks
+  // Side mirrors on slender stalks (посажены ближе к рамке передней двери)
+  const mirrorY = isZhiguli || isVaz2104 || isVaz2109 || isOka ? beltY + 0.055 : beltY + 0.1;
+  const mirrorZ = isZhiguli || isVaz2104 || isVaz2109 || isOka ? cowlZ - 0.22 : cowlZ - 0.12;
   for (const sx of [-1, 1]) {
-    const stalk = new THREE.Mesh(track(new THREE.BoxGeometry(0.12, 0.025, 0.025)), darkTrimMat);
-    stalk.position.set(sx * (halfW + 0.06), beltY + 0.11, cowlZ - 0.12);
+    const stalk = new THREE.Mesh(track(new THREE.BoxGeometry(0.09, 0.022, 0.022)), darkTrimMat);
+    stalk.position.set(sx * (halfW + 0.03), mirrorY, mirrorZ);
     bodyGroup.add(stalk);
-    const housing = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.1, 0.06)), darkTrimMat);
-    housing.position.set(sx * (halfW + 0.14), beltY + 0.13, cowlZ - 0.14);
+    const housing = new THREE.Mesh(track(new THREE.BoxGeometry(0.125, 0.088, 0.055)), darkTrimMat);
+    housing.position.set(sx * (halfW + 0.105), mirrorY + 0.015, mirrorZ - 0.015);
     bodyGroup.add(housing);
   }
 
-  // Exhaust pipe (tall vertical chrome stack behind cab on trucks!)
+  // Выхлопная труба: на ВАЗ-2105/2104 выходит СЛЕВА (+X при взгляде вдоль +Z)
   const exhaustLocal = isTruck
     ? new THREE.Vector3(-(halfW - 0.16), roofY + 0.38, rearTubFrontZ - 0.12)
-    : new THREE.Vector3(-0.46, 0.06, rearZ - 0.1);
+    : new THREE.Vector3(isZhiguli || isVaz2104 ? 0.48 : -Math.min(0.46, halfW * 0.62), 0.06, rearZ - 0.1);
   const exMesh = new THREE.Mesh(
     track(new THREE.CylinderGeometry(isTruck ? 0.055 : 0.036, isTruck ? 0.06 : 0.042, isTruck ? 1.85 : 0.28, 8)),
     chromeMat
@@ -1146,62 +1762,104 @@ export function buildCarRig(
   lightbarGroup.visible = owned.upgrades.lightbar;
   bodyGroup.add(lightbarGroup);
 
+  // Плафон «Т» такси на передней части крыши (не перекрывает багажный бокс)
+  let taxiSignMat: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial | null = null;
+  if (isTaxi) {
+    const taxiTex = createTaxiSignTexture();
+    if (taxiTex) track(taxiTex);
+    taxiSignMat = track(
+      tier === 'lambert'
+        ? new THREE.MeshBasicMaterial({ color: 0xfacc15, ...(taxiTex ? { map: taxiTex } : {}) })
+        : new THREE.MeshStandardMaterial({
+            color: 0xfacc15,
+            ...(taxiTex ? { map: taxiTex } : {}),
+            emissive: 0xf59e0b,
+            emissiveIntensity: 0.25,
+            roughness: 0.32,
+          })
+    ) as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+    const taxiBase = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 0.025, 0.14)), darkTrimMat);
+    taxiBase.position.set(0, roofY + 0.044, roofFrontZ - 0.14);
+    bodyGroup.add(taxiBase);
+    const taxiBox = new THREE.Mesh(track(new THREE.BoxGeometry(0.38, 0.105, 0.115)), taxiSignMat);
+    taxiBox.position.set(0, roofY + 0.108, roofFrontZ - 0.14);
+    bodyGroup.add(taxiBox);
+  }
+
   // Flat strapped spare jerrycan tucked neatly inside the roof rack!
   const spareCanMesh = buildCargoMesh('jerrycan', tier, tex) as THREE.Group;
   spareCanMesh.position.set(-rackW * 0.28, roofY + 0.16, roofRearZ + 0.34);
   spareCanMesh.visible = false;
   bodyGroup.add(spareCanMesh);
 
-  // Expedition roofbox upgrade (sleek aerodynamic cargo pod!)
+  // Expedition roofbox upgrade (сидит ровно на поперечинах, без самосветящейся наклейки)
   if (owned.upgrades.roofbox) {
     const boxGroup = new THREE.Group();
+    const boxW = isTruck || isBuhanka ? 0.72 : 0.56;
+    const boxH = isTruck || isBuhanka ? 0.23 : 0.175;
+    const boxLen = Math.min(isTruck || isBuhanka ? 1.55 : rackL * 0.88, rackL * 0.88);
+    const boxX = 0;
+    const boxCenterY = roofY + 0.09 + boxH * 0.5;
+    const boxZ = roofMidZ - 0.02;
     const boxBody = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.76, 0.26, Math.min(1.65, rackL * 0.78))),
-      track(makeMat(tier, { color: 0x1c2430, roughness: 0.36, metalness: 0.25, clearcoat: 0.65 }))
+      track(new THREE.BoxGeometry(boxW, boxH, boxLen)),
+      track(makeMat(tier, { color: 0x1c2430, roughness: 0.44, metalness: 0.22, clearcoat: 0.35 }))
     );
-    boxBody.position.set(0.22, roofY + 0.22, roofMidZ - 0.08);
+    boxBody.position.set(boxX, boxCenterY, boxZ);
     boxBody.castShadow = castShadows;
     boxGroup.add(boxBody);
     const boxLid = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.7, 0.07, Math.min(1.52, rackL * 0.72))),
-      track(makeMat(tier, { color: 0x2a3444, roughness: 0.35, metalness: 0.3 }))
+      track(new THREE.BoxGeometry(boxW - 0.05, 0.048, boxLen - 0.08)),
+      track(makeMat(tier, { color: 0x2b3648, roughness: 0.4, metalness: 0.28 }))
     );
-    boxLid.position.set(0.22, roofY + 0.36, roofMidZ - 0.08);
+    boxLid.position.set(boxX, boxCenterY + boxH * 0.5 + 0.015, boxZ);
     boxGroup.add(boxLid);
-    const badge = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.06, 0.06, 0.26)),
-      track(new THREE.MeshBasicMaterial({ color: 0xf59e0b }))
-    );
-    badge.position.set(0.61, roofY + 0.22, roofMidZ - 0.08);
-    boxGroup.add(badge);
+    // Матовый не-самосветящийся шильдик сбоку вместо светящегося MeshBasicMaterial
+    const badgeMat = track(makeMat(tier, { color: 0x94a3b8, roughness: 0.45, metalness: 0.55 }));
+    for (const sx of [-1, 1]) {
+      const badge = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.016, 0.036, 0.2)),
+        badgeMat
+      );
+      badge.position.set(boxX + sx * (boxW * 0.5 + 0.004), boxCenterY, boxZ);
+      boxGroup.add(badge);
+    }
     bodyGroup.add(boxGroup);
   }
 
-  // Snorkel intake pipe upgrade (mounted cleanly up passenger -X A-pillar!)
+  // Snorkel intake pipe upgrade (повторяет завал передней стойки A и уходит в крыло без висящего конца)
   if (owned.upgrades.snorkel) {
     const snkGrp = new THREE.Group();
-    const sideX = -(halfW + 0.055);
+    const botX = -(halfW + 0.025);
+    const topX = -(roofW * 0.5 + 0.02);
+    const entryStub = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.075, 0.07, 0.09)),
+      darkTrimMat
+    );
+    entryStub.position.set(-(halfW - 0.005), beltY - 0.02, cowlZ + 0.16);
+    snkGrp.add(entryStub);
+
     const horiz = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.042, 0.042, 0.62, 10)),
+      track(new THREE.CylinderGeometry(0.036, 0.036, 0.22, 10)),
       darkTrimMat
     );
     horiz.rotation.x = Math.PI / 2;
-    horiz.position.set(sideX, beltY - 0.02, cowlZ + 0.24);
+    horiz.position.set(botX, beltY - 0.02, cowlZ + 0.07);
     snkGrp.add(horiz);
 
     const riser = createPillar(
-      new THREE.Vector3(sideX, beltY - 0.02, cowlZ - 0.04),
-      new THREE.Vector3(sideX, roofY + 0.16, roofFrontZ + 0.08),
-      0.078,
+      new THREE.Vector3(botX, beltY - 0.02, cowlZ - 0.03),
+      new THREE.Vector3(topX, roofY + 0.09, roofFrontZ + 0.03),
+      0.068,
       darkTrimMat
     );
     snkGrp.add(riser);
 
     const ramHead = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.11, 0.11, 0.15)),
+      track(new THREE.BoxGeometry(0.095, 0.095, 0.13)),
       darkTrimMat
     );
-    ramHead.position.set(sideX, roofY + 0.19, roofFrontZ + 0.12);
+    ramHead.position.set(topX, roofY + 0.115, roofFrontZ + 0.06);
     snkGrp.add(ramHead);
     bodyGroup.add(snkGrp);
   }
@@ -1498,8 +2156,8 @@ export function buildCarRig(
     // Positioned cleanly inside open cabin with full view over hood, dials & rearview mirror!
     cockpitCamLocal: new THREE.Vector3(
       driverX,
-      isKamaz ? 1.98 : isZil ? 1.66 : isBuhanka ? 1.44 : isUaz ? 1.28 : isNiva ? 1.1 : 0.96,
-      isKamaz ? 2.18 : isZil ? 0.68 : isBuhanka ? 1.15 : isUaz ? -0.02 : isNiva ? -0.02 : 0.04
+      isKamaz ? 1.98 : isUral ? 1.66 : isBuhanka ? 1.44 : isUaz ? 1.28 : isNiva ? 1.1 : isVaz2104 ? 1.02 : isOka ? 0.98 : 0.96,
+      isKamaz ? 2.18 : isUral ? 0.68 : isBuhanka ? 1.15 : isUaz ? -0.02 : isNiva ? -0.02 : isOka ? -0.02 : 0.04
     ),
     hoodCamLocal: new THREE.Vector3(
       0,
@@ -1522,6 +2180,9 @@ export function buildCarRig(
       }
       if ('emissiveIntensity' in lightbarMat) {
         lightbarMat.emissiveIntensity = highBeam && lightbarGroup.visible ? 2.6 : 0.0;
+      }
+      if (taxiSignMat && 'emissiveIntensity' in taxiSignMat) {
+        taxiSignMat.emissiveIntensity = beamOn ? 1.15 : 0.22;
       }
       beamMat.opacity = beamOn
         ? (highBeam ? 0.25 : 0.15) * (0.4 + p.weatherFogFactor * 0.65)

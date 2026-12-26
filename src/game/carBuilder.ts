@@ -584,14 +584,21 @@ export function buildCarRig(
   const archCutR = spec.wheelRadius + 0.085;
   const innerTubW = isTruck ? W - 0.14 : Math.max(0.65, Math.min(W - 0.22, spec.trackWidth - spec.wheelWidth - 0.18));
 
+  // Зазор под вывернутое на maxSteerAngle переднее колесо, чтобы шина не пересекала моторный отсек/днище
+  const steerInnerX =
+    spec.trackWidth * 0.5 -
+    spec.wheelRadius * Math.sin(spec.maxSteerAngle) -
+    spec.wheelWidth * 0.5 * Math.cos(spec.maxSteerAngle);
+  const frontBayW = isTruck ? innerTubW : Math.max(0.56, Math.min(innerTubW, (steerInnerX - 0.025) * 2));
+
   // Materials
   const paintMat = track(
     makeMat(tier, {
       color: isTaxi ? '#eab308' : owned.color,
-      roughness: 0.42,
-      metalness: 0.28,
-      clearcoat: 0.44,
-      envMapIntensity: 0.48,
+      roughness: 0.56,
+      metalness: 0.14,
+      clearcoat: 0.2,
+      envMapIntensity: 0.3,
     })
   ) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
 
@@ -648,14 +655,35 @@ export function buildCarRig(
     return mesh;
   };
 
-  // 1. Нижнее днище (уже ширины колеи, чтобы не перекрывать ниши колёсных арок)
-  const floorPan = new THREE.Mesh(
-    track(new THREE.BoxGeometry(innerTubW, 0.12, frontZ - rearZ - 0.12)),
-    underMat
-  );
-  floorPan.position.set(0, floorY, (frontZ + rearZ) * 0.5);
-  floorPan.castShadow = castShadows;
-  bodyGroup.add(floorPan);
+  // 1. Нижнее днище: под салоном ширина innerTubW, в зоне передних арок сужено до frontBayW
+  if (isTruck) {
+    const floorPan = new THREE.Mesh(
+      track(new THREE.BoxGeometry(innerTubW, 0.12, frontZ - rearZ - 0.12)),
+      underMat
+    );
+    floorPan.position.set(0, floorY, (frontZ + rearZ) * 0.5);
+    floorPan.castShadow = castShadows;
+    bodyGroup.add(floorPan);
+  } else {
+    const cabinFloorFrontZ = Math.min(cowlZ + 0.06, spec.wheelBase * 0.5 - archCutR);
+    const cabinFloorLen = Math.max(0.4, cabinFloorFrontZ - (rearZ + 0.06));
+    const cabinFloor = new THREE.Mesh(
+      track(new THREE.BoxGeometry(innerTubW, 0.12, cabinFloorLen)),
+      underMat
+    );
+    cabinFloor.position.set(0, floorY, (cabinFloorFrontZ + rearZ + 0.06) * 0.5);
+    cabinFloor.castShadow = castShadows;
+    bodyGroup.add(cabinFloor);
+
+    const frontFloorLen = Math.max(0.2, frontZ - 0.06 - cabinFloorFrontZ);
+    const frontFloor = new THREE.Mesh(
+      track(new THREE.BoxGeometry(frontBayW, 0.12, frontFloorLen)),
+      underMat
+    );
+    frontFloor.position.set(0, floorY, (frontZ - 0.06 + cabinFloorFrontZ) * 0.5);
+    frontFloor.castShadow = castShadows;
+    bodyGroup.add(frontFloor);
+  }
 
   // Solid front & rear axle tubes visually connecting left & right wheel hubs!
   const axleGeo = track(new THREE.CylinderGeometry(0.048, 0.048, spec.trackWidth - 0.14, 8));
@@ -702,9 +730,17 @@ export function buildCarRig(
     }
   } else {
     const hoodW = isUral ? W * 0.58 : W;
-    // Внутренний моторный отсек сужен до innerTubW, чтобы оставить реальные полости под колёса
-    const innerHoodW = isUral ? hoodW : innerTubW;
-    addBodyBox(innerHoodW, beltY - floorY - 0.02, frontLen, 0, (beltY + floorY) * 0.5, frontMidZ, paintMat);
+    // Внутренний моторный отсек сужен до frontBayW и тёмный (underMat), чтобы вывернутое колесо не резало белую стенку
+    const innerHoodW = isUral ? Math.min(hoodW, Math.max(0.84, (steerInnerX - 0.025) * 2)) : frontBayW;
+    addBodyBox(
+      innerHoodW,
+      beltY - floorY - 0.04,
+      frontLen,
+      0,
+      (beltY + floorY) * 0.5,
+      frontMidZ,
+      isUral ? paintMat : underMat
+    );
     if (!isUral) {
       // Верхняя полка крыльев над арками и передняя панель перед аркой
       addBodyBox(W, 0.06, frontLen, 0, beltY - 0.03, frontMidZ, paintMat);
@@ -935,13 +971,24 @@ export function buildCarRig(
   const wellLinerMat = track(
     makeMat(tier, { color: 0x0f1318, roughness: 0.96, metalness: 0.05, envMapIntensity: 0.04, side: THREE.DoubleSide })
   );
-  const wellLinerW = Math.max(0.08, halfW - innerTubW * 0.5 - 0.012);
-  const wellLinerGeo = !isTruck
-    ? track(new THREE.CylinderGeometry(archCutR - 0.008, archCutR - 0.008, wellLinerW, 14, 1, true, 0, Math.PI))
+  // Подкрылки перекрывают полный зазор от внутренней стенки арки до борта без щелей
+  const rearInnerX = innerTubW * 0.5;
+  const frontInnerX = frontBayW * 0.5;
+  const rearLinerW = Math.max(0.08, halfW - rearInnerX + 0.012);
+  const frontLinerW = Math.max(0.08, halfW - frontInnerX + 0.012);
+  const rearLinerGeo = !isTruck
+    ? track(new THREE.CylinderGeometry(archCutR - 0.004, archCutR - 0.004, rearLinerW, 14, 1, true, 0, Math.PI))
     : null;
-  if (wellLinerGeo) {
-    wellLinerGeo.rotateZ(Math.PI / 2);
-  }
+  const frontLinerGeo = !isTruck
+    ? track(new THREE.CylinderGeometry(archCutR - 0.004, archCutR - 0.004, frontLinerW, 14, 1, true, 0, Math.PI))
+    : null;
+  // Внутренняя вертикальная перегородка арки в плоскости YZ закрывает колесо и красную стойку со стороны салона/багажника
+  const wellCapGeo = !isTruck
+    ? track(new THREE.CircleGeometry(archCutR - 0.002, 14, 0, Math.PI))
+    : null;
+  if (rearLinerGeo) rearLinerGeo.rotateZ(Math.PI / 2);
+  if (frontLinerGeo) frontLinerGeo.rotateZ(Math.PI / 2);
+  if (wellCapGeo) wellCapGeo.rotateY(Math.PI / 2);
 
   for (const sx of [-1, 1]) {
     if (sideWallGeo) {
@@ -952,11 +999,19 @@ export function buildCarRig(
       sideMesh.receiveShadow = castShadows;
       bodyGroup.add(sideMesh);
 
-      // Тёмные подкрылки внутри каждой ниши колеса (rotateZ уже ставит дугу в верхнюю полусферу +Y)
-      for (const wz of [spec.wheelBase * 0.5, -spec.wheelBase * 0.5]) {
-        const liner = new THREE.Mesh(wellLinerGeo!, wellLinerMat);
-        liner.position.set(sx * (innerTubW * 0.5 + wellLinerW * 0.5), archCenterY, wz);
+      // Закрытые тёмные подкрылки внутри каждой ниши: дуга сверху + внутренняя стенка в YZ
+      const arches: Array<{ wz: number; innerX: number; linerW: number; geo: THREE.BufferGeometry }> = [
+        { wz: spec.wheelBase * 0.5, innerX: frontInnerX, linerW: frontLinerW, geo: frontLinerGeo! },
+        { wz: -spec.wheelBase * 0.5, innerX: rearInnerX, linerW: rearLinerW, geo: rearLinerGeo! },
+      ];
+      for (const a of arches) {
+        const liner = new THREE.Mesh(a.geo, wellLinerMat);
+        liner.position.set(sx * (a.innerX + a.linerW * 0.5 - 0.006), archCenterY, a.wz);
         bodyGroup.add(liner);
+
+        const cap = new THREE.Mesh(wellCapGeo!, wellLinerMat);
+        cap.position.set(sx * a.innerX, archCenterY, a.wz);
+        bodyGroup.add(cap);
       }
     } else {
       addBodyBox(
@@ -1085,6 +1140,17 @@ export function buildCarRig(
       const bench2 = bench.clone();
       bench2.position.z = -1.35;
       bodyGroup.add(bench2);
+    }
+    // Задняя полка салона на седанах закрывает пустоту между спинкой дивана и нижней кромкой заднего стекла
+    if (isZhiguli || isZaz) {
+      const benchZ = isZaz ? -0.74 : -0.78;
+      const shelfDepth = Math.max(0.24, benchZ - rearGlassBottomZ + 0.08);
+      const shelf = new THREE.Mesh(
+        track(new THREE.BoxGeometry(W - 0.16, 0.045, shelfDepth)),
+        interiorMat
+      );
+      shelf.position.set(0, beltY - 0.018, (benchZ + rearGlassBottomZ) * 0.5);
+      bodyGroup.add(shelf);
     }
   }
 

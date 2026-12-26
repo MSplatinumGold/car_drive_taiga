@@ -815,8 +815,36 @@ export class CorridorWorld implements WorldRuntime {
     };
   }
 
+  /**
+   * Подъём визуального полотна дороги/моста над базовым рельефом (синхронно с corridorProps.ts).
+   * Вне кромки полотна плавно сходит к 0 на 0.8 м, чтобы не было ступеньки при съезде на обочину.
+   */
+  public getRoadSurfaceLiftWorld(wx: number, wz: number): number {
+    const br = this.findBridgeAtWorld(wx, wz);
+    if (br && br.onDeck) return 0.13;
+
+    const road = this.queryNearestRoad(wx, wz);
+    if (!road) return 0;
+
+    // Визуальная лента в corridorProps.ts шире widthM на 0.45 м (асфальт) или 0.25 м (прочие) с каждого края
+    const visualHalfW = road.width * 0.5 + (road.surface === 'asphalt' ? 0.45 : 0.25);
+    if (road.dist > visualHalfW + 0.8) return 0;
+
+    const baseLift =
+      road.roadClass === 'city_avenue'
+        ? 0.105
+        : road.surface === 'asphalt'
+        ? 0.135
+        : 0.11;
+
+    if (road.dist <= visualHalfW) return baseLift;
+    return baseLift * (1 - smooth((road.dist - visualHalfW) / 0.8));
+  }
+
   public sampleHeight(localX: number, localZ: number): number {
-    return this.sampleWorldHeight(localX + this.origin.originX, localZ + this.origin.originZ);
+    const wx = localX + this.origin.originX;
+    const wz = localZ + this.origin.originZ;
+    return this.sampleWorldHeight(wx, wz) + this.getRoadSurfaceLiftWorld(wx, wz);
   }
 
   public sampleNormal(

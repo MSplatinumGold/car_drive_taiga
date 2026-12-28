@@ -145,8 +145,9 @@ export interface BridgeSpec {
   lengthM: number;
   widthM: number;
   deckY: number;
-  style: 'river_girder' | 'cable_stayed';
+  style: 'river_girder' | 'cable_stayed' | 'city_arch' | 'suspension';
   surface: SurfaceType;
+  rampLenM?: number;
 }
 
 export interface WaterBodySpec {
@@ -159,6 +160,9 @@ export interface WaterBodySpec {
   radiusX: number;
   radiusZ: number;
   rotY: number;
+  // Для извилистых рек (Москва-река): осевой сплайн и полуширина русла
+  polyline?: Vec2XZ[];
+  halfWidthM?: number;
 }
 
 export interface CityDistrictSpec {
@@ -396,29 +400,29 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
   chunkSizeM: CHUNK_SIZE_M,
   floatingOriginThresholdM: FLOATING_ORIGIN_THRESHOLD_M,
   totalRouteKm: 20.4,
-  corridorHalfWidthM: 1200,
+  corridorHalfWidthM: 2100,
   cities: [
     {
       id: 'moscow',
       name: 'Москва',
-      subtitle: 'Мегаполис · Кольцевая · Промзона и проспекты',
+      subtitle: 'Мегаполис 4× · МКАД, ТТК, Садовое · Москва-река и Кремль',
       biome: 'central_russia',
       centerX: 0,
       centerZ: 0,
       baseElevationY: 4,
-      radiusM: 1050,
+      radiusM: 2100,
       hasRingRoad: true,
-      ringRadiusM: 920,
+      ringRadiusM: 1840,
       hilliness: 0.25,
       seed: 1001,
-      spawnX: 280,
-      spawnZ: 120,
+      spawnX: 900,
+      spawnZ: 46,
       spawnHeadingRad: Math.PI * 0.5,
       districts: [
-        { id: 'msk_center', kind: 'center', offsetX: 0, offsetZ: 0, radiusM: 320, density: 0.95, minFloors: 7, maxFloors: 20 },
-        { id: 'msk_res_n', kind: 'residential_high', offsetX: -180, offsetZ: -460, radiusM: 380, density: 0.85, minFloors: 9, maxFloors: 17 },
-        { id: 'msk_res_s', kind: 'residential_high', offsetX: 160, offsetZ: 440, radiusM: 360, density: 0.85, minFloors: 9, maxFloors: 16 },
-        { id: 'msk_ind_e', kind: 'industrial_garage', offsetX: 520, offsetZ: 120, radiusM: 280, density: 0.65, minFloors: 1, maxFloors: 4 },
+        { id: 'msk_center', kind: 'center', offsetX: 0, offsetZ: -60, radiusM: 520, density: 0.96, minFloors: 5, maxFloors: 22 },
+        { id: 'msk_res_n', kind: 'residential_high', offsetX: -260, offsetZ: -1150, radiusM: 640, density: 0.88, minFloors: 9, maxFloors: 22 },
+        { id: 'msk_res_s', kind: 'residential_high', offsetX: 180, offsetZ: 1180, radiusM: 640, density: 0.88, minFloors: 9, maxFloors: 20 },
+        { id: 'msk_ind_e', kind: 'industrial_garage', offsetX: 1040, offsetZ: 160, radiusM: 460, density: 0.72, minFloors: 1, maxFloors: 5 },
       ],
     },
     {
@@ -466,6 +470,34 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
   ],
   waterBodies: [
     {
+      id: 'river_moskva',
+      name: 'Москва-река',
+      kind: 'river',
+      levelY: 0.0,
+      centerX: 0,
+      centerZ: 200,
+      radiusX: 1950,
+      radiusZ: 2100,
+      rotY: 0,
+      halfWidthM: 52,
+      // Реальная геометрия: СЗ (Строгино) -> Сити -> петля Лужников -> Кремль -> Котельническая -> ЮВ (Печатники)
+      polyline: [
+        { x: -1950, z: -1650 },
+        { x: -1520, z: -1150 },
+        { x: -1160, z: -620 },
+        { x: -840, z: -160 },
+        { x: -960, z: 280 },
+        { x: -640, z: 590 },
+        { x: -240, z: 360 },
+        { x: 60, z: 145 },
+        { x: 420, z: 210 },
+        { x: 680, z: 560 },
+        { x: 1080, z: 1040 },
+        { x: 1580, z: 1580 },
+        { x: 2050, z: 2100 },
+      ],
+    },
+    {
       id: 'river_ob',
       name: 'Река Обь',
       kind: 'river',
@@ -489,6 +521,111 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
     },
   ],
   bridges: [
+    // Московские мосты через Москва-реку (координаты и углы совпадают с пересечениями колец/лучей)
+    {
+      id: 'bridge_msk_moskvoretsky',
+      name: 'Большой Москворецкий мост',
+      x: 0,
+      z: 169,
+      rotY: 0,
+      lengthM: 168,
+      widthM: 15.0,
+      deckY: 5.2,
+      style: 'city_arch',
+      surface: 'asphalt',
+      rampLenM: 48,
+    },
+    {
+      id: 'bridge_msk_krymsky',
+      name: 'Крымский мост',
+      x: -270,
+      z: 380,
+      rotY: -2.1726,
+      lengthM: 164,
+      widthM: 15.0,
+      deckY: 5.6,
+      style: 'suspension',
+      surface: 'asphalt',
+      rampLenM: 52,
+    },
+    {
+      id: 'bridge_msk_krasnokholmsky',
+      name: 'Большой Краснохолмский мост',
+      x: 425,
+      z: 213,
+      rotY: -0.5088,
+      lengthM: 152,
+      widthM: 15.0,
+      deckY: 5.2,
+      style: 'city_arch',
+      surface: 'asphalt',
+      rampLenM: 48,
+    },
+    {
+      id: 'bridge_msk_novoarbatsky',
+      name: 'Новоарбатский мост',
+      x: -872,
+      z: 0,
+      rotY: -1.5708,
+      lengthM: 168,
+      widthM: 16.0,
+      deckY: 5.4,
+      style: 'city_arch',
+      surface: 'asphalt',
+      rampLenM: 52,
+    },
+    {
+      id: 'bridge_msk_dorogomilovsky',
+      name: 'Дорогомиловский мост (ТТК)',
+      x: -947,
+      z: -363,
+      rotY: 2.7682,
+      lengthM: 174,
+      widthM: 17.0,
+      deckY: 5.6,
+      style: 'city_arch',
+      surface: 'asphalt',
+      rampLenM: 54,
+    },
+    {
+      id: 'bridge_msk_avtozavodsky',
+      name: 'Автозаводский мост (ТТК)',
+      x: 757,
+      z: 656,
+      rotY: -0.7727,
+      lengthM: 154,
+      widthM: 17.0,
+      deckY: 5.6,
+      style: 'city_arch',
+      surface: 'asphalt',
+      rampLenM: 54,
+    },
+    {
+      id: 'bridge_msk_stroginsky',
+      name: 'Строгинский мост (МКАД)',
+      x: -1457,
+      z: -1065,
+      rotY: 2.5556,
+      lengthM: 168,
+      widthM: 18.5,
+      deckY: 5.8,
+      style: 'city_arch',
+      surface: 'asphalt',
+      rampLenM: 56,
+    },
+    {
+      id: 'bridge_msk_besedinsky',
+      name: 'Бесединский мост (МКАД)',
+      x: 1300,
+      z: 1280,
+      rotY: -0.7146,
+      lengthM: 158,
+      widthM: 18.5,
+      deckY: 5.8,
+      style: 'city_arch',
+      surface: 'asphalt',
+      rampLenM: 56,
+    },
     {
       id: 'bridge_ob',
       name: 'Мост через Обь',
@@ -517,7 +654,7 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
   roads: [
     {
       id: 'hwy_moscow_kamen',
-      name: 'Трасса М-Запад — Сибирь',
+      name: 'Трасса М-7 — Сибирь',
       roadClass: 'highway_4lane',
       surface: 'asphalt',
       widthM: 15.0,
@@ -530,8 +667,8 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
       connectsFrom: 'moscow',
       connectsTo: 'kamen_na_obi',
       nodes: [
-        { x: 920, z: 0 },
-        { x: 1850, z: 180 },
+        { x: 1760, z: 0 },
+        { x: 2420, z: -60 },
         { x: 3100, z: -240 },
         { x: 4450, z: 120 },
         { x: 5850, z: -180 },
@@ -616,10 +753,10 @@ export const RUSSIA_CORRIDOR_MANIFEST: WorldManifest = {
     },
   ],
   pois: [
-    // Москва
-    { id: 'poi_msk_garage', kind: 'garage', name: 'Гараж — Москва', x: 520, z: 120, rotY: 0, radiusM: 34, cityId: 'moscow', biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: 16 } },
-    { id: 'poi_msk_hotel', kind: 'hotel', name: 'Отель «Кольцевой»', x: 860, z: 75, rotY: Math.PI, radiusM: 30, cityId: 'moscow', biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -18 } },
-    { id: 'poi_msk_gas', kind: 'gas_station', name: 'АЗС на выезде из Москвы', x: 1080, z: 86, rotY: Math.PI, radiusM: 26, biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -14 } },
+    // Москва (все poiId сохранены для совместимости с properties.ts, company.ts и jobs.ts)
+    { id: 'poi_msk_garage', kind: 'garage', name: 'Гараж — Москва', x: 960, z: 120, rotY: 0, radiusM: 34, cityId: 'moscow', biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: 18 } },
+    { id: 'poi_msk_hotel', kind: 'hotel', name: 'Отель «Кольцевой»', x: 1690, z: 75, rotY: Math.PI, radiusM: 30, cityId: 'moscow', biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -18 } },
+    { id: 'poi_msk_gas', kind: 'gas_station', name: 'АЗС на выезде из Москвы', x: 2020, z: 42, rotY: Math.PI, radiusM: 26, biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -16 } },
 
     // Перегон Москва -> Камень-на-Оби
     { id: 'poi_mid1_hotel', kind: 'hotel', name: 'Придорожный мотель «Дубрава»', x: 3100, z: -195, rotY: Math.PI, radiusM: 32, biome: 'central_russia', hasEnterablePad: true, parkingOffset: { x: 0, z: -18 } },

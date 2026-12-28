@@ -1,11 +1,11 @@
 import * as THREE from 'three';
-import { buildCarRig, buildTrailerRig, createCargoObject, type CarRig, type TrailerRig } from './carBuilder';
+import { buildCarRig, buildSemiTrailerRig, buildTrailerRig, createCargoObject, type CarRig, type TrailerRig } from './carBuilder';
 import {
   buildCharacterRig,
   getDriverSeatLocalPos,
   type CharacterRig,
 } from './characterBuilder';
-import { CARGO_KIND_ORDER, DEFAULT_CHARACTER, VEHICLE_SPECS } from './constants';
+import { CARGO_KIND_ORDER, DEFAULT_CHARACTER, isSemiTractorId, VEHICLE_SPECS } from './constants';
 import type { ProceduralTextureSet } from './textures';
 import type { MaterialTier, VehicleId, VehicleOwnedState } from './types';
 import {
@@ -23,6 +23,7 @@ interface RemoteCarEntry {
   rig: CarRig;
   driverRig: CharacterRig;
   trailerRig: TrailerRig | null;
+  trailerIsSemi: boolean;
   labelSprite: THREE.Sprite;
   labelTex: THREE.CanvasTexture;
   labelMat: THREE.SpriteMaterial;
@@ -49,7 +50,7 @@ function makeProfileKey(p: MpPlayerProfile): string {
     .sort()
     .join(',');
   const ch = sanitizeCharacterProfile(p.character ?? DEFAULT_CHARACTER);
-  return `${p.vehicleId}|${p.color}|${p.livery ?? 'stock'}|${up}|${p.tuning.rideHeightCm.toFixed(1)}|${p.tuning.frontCamberDeg.toFixed(1)}|${p.tuning.rearCamberDeg.toFixed(1)}|${ch.jacketColor}|${ch.pantsColor}|${ch.hatKind}`;
+  return `${p.vehicleId}|${p.color}|${p.livery ?? 'stock'}|${up}|${p.tuning.rideHeightCm.toFixed(1)}|${p.tuning.frontCamberDeg.toFixed(1)}|${p.tuning.rearCamberDeg.toFixed(1)}|${ch.jacketColor}|${ch.pantsColor}|${ch.bootsColor ?? '#181b20'}|${ch.hatKind}|${ch.accessoryKind ?? 'none'}`;
 }
 
 function createNameLabel(name: string, vehicleName: string): {
@@ -334,10 +335,18 @@ export class RemoteCarsSystem {
       });
       entry.driverRig.setSteerAngle(interp.steerAngle);
 
-      // Синхронизация прицепа удалённого игрока
+      // Синхронизация прицепа / полуприцепа удалённого игрока
       if (interp.trailerAttached) {
-        if (!entry.trailerRig) {
-          entry.trailerRig = buildTrailerRig(this.tier, this.tex, this.castShadows);
+        const wantSemi = isSemiTractorId(entry.vehicleId);
+        if (!entry.trailerRig || entry.trailerIsSemi !== wantSemi) {
+          if (entry.trailerRig) {
+            this.group.remove(entry.trailerRig.root);
+            entry.trailerRig.dispose();
+          }
+          entry.trailerRig = wantSemi
+            ? buildSemiTrailerRig(this.tier, this.tex, this.castShadows)
+            : buildTrailerRig(this.tier, this.tex, this.castShadows);
+          entry.trailerIsSemi = wantSemi;
           this.group.add(entry.trailerRig.root);
         }
         entry.trailerRig.root.visible = true;
@@ -545,6 +554,7 @@ export class RemoteCarsSystem {
       rig,
       driverRig,
       trailerRig: null,
+      trailerIsSemi: false,
       labelSprite: lbl.sprite,
       labelTex: lbl.tex,
       labelMat: lbl.mat,

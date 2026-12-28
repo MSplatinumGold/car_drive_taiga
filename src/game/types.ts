@@ -7,11 +7,33 @@ export type VehicleId =
   | 'zhiguli'
   | 'vaz2109'
   | 'vaz2104'
+  | 'vaz2110'
+  | 'gaz3110'
+  | 'granta'
+  | 'vesta_sw'
+  | 'corolla'
+  | 'mark2'
   | 'niva'
+  | 'niva_travel'
   | 'buhanka'
   | 'uaz469'
+  | 'patriot'
+  | 'pickup'
   | 'ural4320'
-  | 'kamaz4310';
+  | 'kamaz4310'
+  | 'sobol4x4'
+  | 'gazelle_next'
+  | 'transit'
+  | 'sprinter'
+  | 'gaz66'
+  | 'zil130'
+  | 'gazon_next'
+  | 'maz5440'
+  | 'kamaz5490'
+  | 'volvo_fh'
+  | 'scania_r'
+  | 'kraz255b'
+  | 'maz537';
 
 export type SeasonType = 'winter' | 'thaw' | 'autumn';
 
@@ -164,12 +186,15 @@ export interface VehicleOwnedState {
 }
 
 export type CharacterHatKind = 'none' | 'cap' | 'beanie' | 'ushanka';
+export type CharacterAccessoryKind = 'none' | 'scarf' | 'sunglasses' | 'backpack';
 
 export interface CharacterAppearance {
   name: string;
   jacketColor: string;
   pantsColor: string;
+  bootsColor?: string;
   hatKind: CharacterHatKind;
+  accessoryKind?: CharacterAccessoryKind;
   ownedClothingIds: string[];
 }
 

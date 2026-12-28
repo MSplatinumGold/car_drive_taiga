@@ -1,10 +1,10 @@
 import {
   CARGO_SIZE_RANK,
   CARGO_TEMPLATES,
-  TRAILER_CARGO_LIMIT,
   VEHICLE_CARGO_LIMITS,
   WORLD_LOCATIONS,
   getDefaultCargoZonesForVehicle,
+  getZoneLimit,
 } from './constants';
 import type {
   CargoKind,
@@ -25,6 +25,12 @@ export interface JobEndpoint {
 }
 
 export type JobDifficulty = 'easy' | 'medium' | 'hard';
+
+export type SpecialMissionKind =
+  | 'taxi'
+  | 'tow_assist'
+  | 'fragile_express'
+  | 'trailer_challenge';
 
 export interface DeliveryJobOffer {
   id: string;
@@ -49,6 +55,13 @@ export interface DeliveryJobOffer {
   parTimeSec: number;
   difficulty: JobDifficulty;
   worldMode: WorldModeId;
+  /** Спецмиссия (шаг 27). Если не задано — обычный грузовой заказ. */
+  missionKind?: SpecialMissionKind;
+  missionNote?: string;
+  /** Множитель штрафа за повреждение груза (например 1.6 для хрупкой доставки). */
+  integritySensitivity?: number;
+  /** Бонус за езду с ливреей такси (+20%). */
+  taxiLiveryBonus?: boolean;
 }
 
 export interface ActiveDeliveryJob {
@@ -58,6 +71,8 @@ export interface ActiveDeliveryJob {
   cargoIds: number[];
   lastIntegrityPct: number;
   attachedCount: number;
+  /** Число сильных ударов за время выполнения миссии (для такси и хрупких доставок). */
+  hardImpacts?: number;
 }
 
 export interface JobPayoutResult {
@@ -167,7 +182,7 @@ export function canVehicleFitCargoSet(
   const maxSizeMap = new Map<CargoMountZone, number>();
 
   for (const z of zones) {
-    const zLim = z === 'trailer' ? TRAILER_CARGO_LIMIT : vLimit.zones[z];
+    const zLim = getZoneLimit(vehicleId, z);
     if (!zLim) continue;
     slotLeft.set(z, zLim.maxSlots);
     massLeft.set(z, zLim.maxWeightKg);

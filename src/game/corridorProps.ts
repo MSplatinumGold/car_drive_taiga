@@ -739,7 +739,117 @@ export class CorridorPropsSystem {
       g.add(abut);
     }
 
-    if (br.style === 'river_girder') {
+    if (br.style === 'city_arch') {
+      // Московский городской арочный мост с каменным парапетом и низкими торшерами
+      const parapetGeo = new THREE.BoxGeometry(0.55, 0.9, L + 4);
+      const archGeo = new THREE.TorusGeometry(L * 0.42, 0.72, 6, 20, Math.PI);
+      const lampPostGeo = new THREE.CylinderGeometry(0.1, 0.12, 5.4, 6);
+      this.ownedGeos.push(parapetGeo, archGeo, lampPostGeo);
+      const postPositions: Array<{ x: number; z: number }> = [];
+      for (const side of [-1, 1]) {
+        const para = new THREE.Mesh(parapetGeo, pylonMat);
+        para.position.set(side * (W * 0.5 + 0.52), 0.72, 0);
+        g.add(para);
+        const arch = new THREE.Mesh(archGeo, pylonMat);
+        arch.rotation.y = Math.PI * 0.5;
+        arch.scale.set(1.0, 0.18, 1.0);
+        arch.position.set(side * (W * 0.5 + 0.35), -5.4, 0);
+        g.add(arch);
+        for (let z = -L * 0.44; z <= L * 0.44; z += 26) {
+          postPositions.push({ x: side * (W * 0.5 + 0.55), z });
+        }
+      }
+      if (postPositions.length > 0) {
+        const lpIm = new THREE.InstancedMesh(lampPostGeo, steelMat, postPositions.length);
+        for (let i = 0; i < postPositions.length; i++) {
+          this._dummy.position.set(postPositions[i].x, 3.1, postPositions[i].z);
+          this._dummy.rotation.set(0, 0, 0);
+          this._dummy.scale.set(1, 1, 1);
+          this._dummy.updateMatrix();
+          lpIm.setMatrixAt(i, this._dummy.matrix);
+        }
+        lpIm.computeBoundingSphere();
+        g.add(lpIm);
+      }
+    } else if (br.style === 'suspension') {
+      // Крымский мост: парные стальные пилоны-порталы с цепными подвесами
+      const pylonH = 26;
+      const legGeo = new THREE.BoxGeometry(1.5, pylonH, 1.8);
+      const crossGeo = new THREE.BoxGeometry(W + 3.2, 1.8, 1.6);
+      const hangerGeo = new THREE.CylinderGeometry(0.1, 0.1, 1, 4);
+      const chainGeo = new THREE.BoxGeometry(0.5, 0.65, 1);
+      this.ownedGeos.push(legGeo, crossGeo, hangerGeo, chainGeo);
+
+      const pOffsets = [-L * 0.3, L * 0.3];
+      for (const pz of pOffsets) {
+        for (const side of [-1, 1]) {
+          const leg = new THREE.Mesh(legGeo, steelMat);
+          leg.position.set(side * (W * 0.5 + 0.9), pylonH * 0.5 - 2, pz);
+          g.add(leg);
+        }
+        const bar = new THREE.Mesh(crossGeo, steelMat);
+        bar.position.set(0, pylonH - 3.6, pz);
+        g.add(bar);
+      }
+      // Главные провисающие цепи между пилонами и якорями + вертикальные подвесы (InstancedMesh)
+      const chainSegs: THREE.Matrix4[] = [];
+      const hangerSegs: THREE.Matrix4[] = [];
+      const cableYAt = (z: number): number => {
+        if (Math.abs(z) <= L * 0.3) {
+          const t = z / (L * 0.3);
+          return 7.5 + (pylonH - 11.2) * t * t;
+        }
+        const distOut = Math.abs(z) - L * 0.3;
+        const maxOut = L * 0.2;
+        return Math.max(1.2, (pylonH - 3.7) * (1 - Math.min(1, distOut / maxOut)));
+      };
+      const steps = 16;
+      const zA = new THREE.Vector3();
+      const zB = new THREE.Vector3();
+      const diff = new THREE.Vector3();
+      const mid = new THREE.Vector3();
+      const q = new THREE.Quaternion();
+      const sc = new THREE.Vector3();
+      const fwd = new THREE.Vector3(0, 0, 1);
+      for (const side of [-1, 1]) {
+        const sx = side * (W * 0.5 + 0.9);
+        for (let i = 0; i < steps; i++) {
+          const z0 = -L * 0.48 + (i / steps) * (L * 0.96);
+          const z1 = -L * 0.48 + ((i + 1) / steps) * (L * 0.96);
+          const y0 = cableYAt(z0);
+          const y1 = cableYAt(z1);
+          zA.set(sx, y0, z0);
+          zB.set(sx, y1, z1);
+          diff.subVectors(zB, zA);
+          const len = diff.length();
+          if (len < 0.01) continue;
+          mid.addVectors(zA, zB).multiplyScalar(0.5);
+          q.setFromUnitVectors(fwd, diff.clone().normalize());
+          sc.set(1, 1, len + 0.2);
+          chainSegs.push(new THREE.Matrix4().compose(mid, q, sc));
+          const hLen = Math.max(0.5, y0 - 0.6);
+          hangerSegs.push(
+            new THREE.Matrix4().compose(
+              new THREE.Vector3(sx, 0.6 + hLen * 0.5, z0),
+              new THREE.Quaternion(),
+              new THREE.Vector3(1, hLen, 1)
+            )
+          );
+        }
+      }
+      if (chainSegs.length > 0) {
+        const chIm = new THREE.InstancedMesh(chainGeo, pylonMat, chainSegs.length);
+        for (let i = 0; i < chainSegs.length; i++) chIm.setMatrixAt(i, chainSegs[i]);
+        chIm.computeBoundingSphere();
+        g.add(chIm);
+      }
+      if (hangerSegs.length > 0) {
+        const hnIm = new THREE.InstancedMesh(hangerGeo, cableMat, hangerSegs.length);
+        for (let i = 0; i < hangerSegs.length; i++) hnIm.setMatrixAt(i, hangerSegs[i]);
+        hnIm.computeBoundingSphere();
+        g.add(hnIm);
+      }
+    } else if (br.style === 'river_girder') {
       // Силовые боковые фермы балочного моста через Обь (стойки сведены в 1 InstancedMesh)
       const trussBeamGeo = new THREE.BoxGeometry(0.35, 0.45, L);
       const trussPostGeo = new THREE.BoxGeometry(0.32, 5.4, 0.32);
@@ -763,6 +873,7 @@ export class CorridorPropsSystem {
           postsIm.setMatrixAt(i, this._dummy.matrix);
         }
         postsIm.instanceMatrix.needsUpdate = true;
+        postsIm.computeBoundingSphere();
         g.add(postsIm);
       }
     } else {

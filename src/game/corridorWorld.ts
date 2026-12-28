@@ -189,6 +189,12 @@ export class CorridorWorld implements WorldRuntime {
     spec: WaterBodySpec;
     cos: number;
     sin: number;
+    segs?: Array<{ ax: number; az: number; dx: number; dz: number; lenSq: number }>;
+    halfWidthM?: number;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
   }> = [];
   private readonly bridgeMeta: Array<{
     id: string;
@@ -199,6 +205,7 @@ export class CorridorWorld implements WorldRuntime {
     halfL: number;
     halfW: number;
     deckY: number;
+    rampLenM: number;
     surface: SurfaceType;
   }> = [];
 
@@ -208,16 +215,56 @@ export class CorridorWorld implements WorldRuntime {
 
   constructor(manifest: WorldManifest = RUSSIA_CORRIDOR_MANIFEST) {
     this.manifest = manifest;
-    this._minX = -1400;
+    this._minX = -2600;
     this._maxX = 21400;
     this._halfZ = manifest.corridorHalfWidthM + 600;
 
     for (const wb of manifest.waterBodies) {
-      this.waterMeta.push({
-        spec: wb,
-        cos: Math.cos(-wb.rotY),
-        sin: Math.sin(-wb.rotY),
-      });
+      if (wb.polyline && wb.polyline.length >= 2) {
+        const pts = catmullRomPoints(wb.polyline, 18);
+        const halfW = wb.halfWidthM ?? 50;
+        const pad = halfW * 1.45;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        const segs: Array<{ ax: number; az: number; dx: number; dz: number; lenSq: number }> = [];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const a = pts[i];
+          const b = pts[i + 1];
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const lenSq = dx * dx + dz * dz;
+          if (lenSq < 0.01) continue;
+          segs.push({ ax: a.x, az: a.z, dx, dz, lenSq });
+          minX = Math.min(minX, a.x, b.x);
+          maxX = Math.max(maxX, a.x, b.x);
+          minZ = Math.min(minZ, a.z, b.z);
+          maxZ = Math.max(maxZ, a.z, b.z);
+        }
+        this.waterMeta.push({
+          spec: wb,
+          cos: 1,
+          sin: 0,
+          segs,
+          halfWidthM: halfW,
+          minX: minX - pad,
+          maxX: maxX + pad,
+          minZ: minZ - pad,
+          maxZ: maxZ + pad,
+        });
+      } else {
+        const r = Math.max(wb.radiusX, wb.radiusZ) * 1.4;
+        this.waterMeta.push({
+          spec: wb,
+          cos: Math.cos(-wb.rotY),
+          sin: Math.sin(-wb.rotY),
+          minX: wb.centerX - r,
+          maxX: wb.centerX + r,
+          minZ: wb.centerZ - r,
+          maxZ: wb.centerZ + r,
+        });
+      }
     }
 
     for (const br of manifest.bridges) {
@@ -231,6 +278,7 @@ export class CorridorWorld implements WorldRuntime {
         halfL: br.lengthM * 0.5,
         halfW: br.widthM * 0.5,
         deckY: br.deckY,
+        rampLenM: br.rampLenM ?? 160,
         surface: br.surface,
       });
     }
@@ -288,44 +336,68 @@ export class CorridorWorld implements WorldRuntime {
       this.registerRoadPolyline(id, snapped, widthM, shoulderM, 'asphalt', 'city_avenue');
     };
 
-    for (const city of manifest.cities) {
-      if (city.hasRingRoad && city.ringRadiusM) {
-        const ringPts: Vec2[] = [];
-        const steps = 64;
-        for (let i = 0; i <= steps; i++) {
-          const a = (i / steps) * Math.PI * 2;
-          ringPts.push({
-            x: city.centerX + Math.cos(a) * city.ringRadiusM,
-            z: city.centerZ + Math.sin(a) * city.ringRadiusM,
-          });
-        }
-        this.roadPolylinesWorld.push(ringPts);
-        this.roadMeshDefs.push({
-          id: `${city.id}_ring`,
-          roadClass: 'highway_4lane',
-          surface: 'asphalt',
-          widthM: 14.0,
-          shoulderM: 2.2,
-          hasGuardrail: false,
-          hasStreetLamps: true,
-          hasPowerLine: false,
-          isRing: true,
-          nodes: ringPts,
+    const addEllipseRing = (
+      id: string,
+      cx: number,
+      cz: number,
+      rx: number,
+      rz: number,
+      roadClass: RoadClass,
+      widthM: number,
+      shoulderM: number,
+      steps = 88
+    ) => {
+      const ringPts: Vec2[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        ringPts.push({
+          x: cx + Math.cos(a) * rx,
+          z: cz + Math.sin(a) * rz,
         });
-        this.registerRoadPolyline(`${city.id}_ring`, ringPts, 14.0, 2.2, 'asphalt', 'highway_4lane');
+      }
+      const snapped = this.snapPointsToBridges(ringPts);
+      this.roadPolylinesWorld.push(snapped);
+      this.roadMeshDefs.push({
+        id,
+        roadClass,
+        surface: 'asphalt',
+        widthM,
+        shoulderM,
+        hasGuardrail: false,
+        hasStreetLamps: true,
+        hasPowerLine: false,
+        isRing: true,
+        nodes: snapped,
+      });
+      this.registerRoadPolyline(id, snapped, widthM, shoulderM, 'asphalt', roadClass);
+    };
+
+    for (const city of manifest.cities) {
+      // Городские проспекты и кольца регистрируются как реальные дороги (ровный рельеф, асфальт, защита от зданий/деревьев)
+      if (city.id === 'moscow') {
+        // Три концентрических кольца Москвы (форма приближена к реальной МКАД)
+        addEllipseRing('moscow_ring', city.centerX, city.centerZ, 1760, 1900, 'highway_4lane', 18.0, 2.5, 96);
+        addEllipseRing('msk_ttk', city.centerX, city.centerZ, 1020, 980, 'highway_4lane', 16.0, 2.0, 80);
+        addEllipseRing('msk_sadovoe', city.centerX, city.centerZ, 480, 460, 'city_avenue', 14.0, 1.8, 64);
+
+        // 8 реальных вылетных магистралей от центра/Садового кольца до МКАД
+        addLinearRoad('msk_shosse_entuziastov', city.centerX, city.centerZ, city.centerX + 1760, city.centerZ, 16.0, 2.0, true);
+        addLinearRoad('msk_kutuzovsky', city.centerX, city.centerZ, city.centerX - 1760, city.centerZ, 16.0, 2.0, true);
+        addLinearRoad('msk_varshavskoe', city.centerX, city.centerZ, city.centerX, city.centerZ + 1900, 15.0, 1.8, true);
+        addLinearRoad('msk_tverskaya_leningradka', city.centerX, city.centerZ, city.centerX - 1220, city.centerZ - 1380, 15.0, 1.8, true);
+        addLinearRoad('msk_yaroslavskoe', city.centerX, city.centerZ, city.centerX + 760, city.centerZ - 1720, 14.0, 1.8, true);
+        addLinearRoad('msk_dmitrovskoe', city.centerX, city.centerZ, city.centerX - 140, city.centerZ - 1900, 13.5, 1.6, true);
+        // Ленинский и Волгоградский начинаются за рекой от Садового кольца (без косых двойных пересечений русла)
+        addLinearRoad('msk_leninsky', city.centerX - 245, city.centerZ + 448, city.centerX - 1200, city.centerZ + 1380, 14.5, 1.8, true);
+        addLinearRoad('msk_volgogradsky', city.centerX + 470, city.centerZ + 140, city.centerX + 1620, city.centerZ + 720, 14.5, 1.8, true);
+      } else if (city.hasRingRoad && city.ringRadiusM) {
+        addEllipseRing(`${city.id}_ring`, city.centerX, city.centerZ, city.ringRadiusM, city.ringRadiusM, 'highway_4lane', 14.0, 2.2, 64);
       }
 
-      // Городские проспекты регистрируются как реальные дороги (ровный рельеф, асфальт для физики, защита от зданий/фонарей)
-      if (city.id === 'moscow') {
-        const r = (city.ringRadiusM ?? 920) - 4;
-        addLinearRoad('msk_ave_ew', city.centerX - r, city.centerZ, city.centerX + r, city.centerZ, 16.0, 2.0, true);
-        addLinearRoad('msk_ave_ns', city.centerX, city.centerZ - r, city.centerX, city.centerZ + r, 16.0, 2.0, true);
-        addLinearRoad('msk_ave_n', city.centerX - 780, city.centerZ - 440, city.centerX + 780, city.centerZ - 440, 12.0, 1.5, true);
-        addLinearRoad('msk_ave_s', city.centerX - 780, city.centerZ + 440, city.centerX + 780, city.centerZ + 440, 12.0, 1.5, true);
-      } else if (city.id === 'kamen_na_obi') {
+      if (city.id === 'kamen_na_obi') {
         addLinearRoad('kamen_ave_ew', city.centerX - 360, city.centerZ, city.centerX + 165, city.centerZ, 11.0, 1.4, true);
         addLinearRoad('kamen_ave_ns', city.centerX - 60, city.centerZ - 260, city.centerX - 60, city.centerZ + 260, 11.0, 1.4, true);
-      } else {
+      } else if (city.id === 'vladivostok') {
         addLinearRoad('vl_ave_ew', city.centerX - 420, city.centerZ, city.centerX + 55, city.centerZ, 12.5, 1.5, true);
         addLinearRoad('vl_ave_ns', city.centerX - 80, city.centerZ - 260, city.centerX - 80, city.centerZ + 260, 11.5, 1.4, true);
       }
@@ -523,9 +595,11 @@ export class CorridorWorld implements WorldRuntime {
       const lz = dx * br.sin + dz * br.cos;
       const absLx = Math.abs(lx);
       const absLz = Math.abs(lz);
-      if (absLx < br.halfW + 90 && absLz < br.halfL + 160) {
-        const tLen = 1 - smooth(Math.max(0, absLz - br.halfL) / 160);
-        const tSide = 1 - smooth(Math.max(0, absLx - (br.halfW + 14)) / 76);
+      const ramp = br.rampLenM;
+      if (absLx < br.halfW + Math.min(90, ramp * 0.55) && absLz < br.halfL + ramp) {
+        const tLen = 1 - smooth(Math.max(0, absLz - br.halfL) / ramp);
+        const sidePad = Math.min(76, ramp * 0.45);
+        const tSide = 1 - smooth(Math.max(0, absLx - (br.halfW + 14)) / Math.max(12, sidePad));
         const m = tLen * tSide;
         h = h * (1 - m) + br.deckY * m;
       }
@@ -581,14 +655,35 @@ export class CorridorWorld implements WorldRuntime {
     let levelY = 0;
     for (let i = 0; i < this.waterMeta.length; i++) {
       const wm = this.waterMeta[i];
+      if (wx < wm.minX || wx > wm.maxX || wz < wm.minZ || wz > wm.maxZ) continue;
       const sp = wm.spec;
-      const dx = wx - sp.centerX;
-      const dz = wz - sp.centerZ;
-      const lx = (dx * wm.cos - dz * wm.sin) / sp.radiusX;
-      const lz = (dx * wm.sin + dz * wm.cos) / sp.radiusZ;
-      const d = Math.sqrt(lx * lx + lz * lz);
-      if (d >= 1.32) continue;
-      const f = d <= 0.86 ? 1 : 1 - smooth((d - 0.86) / 0.46);
+      let f = 0;
+      if (wm.segs && wm.halfWidthM) {
+        let minDistSq = Infinity;
+        for (let s = 0; s < wm.segs.length; s++) {
+          const seg = wm.segs[s];
+          let t = ((wx - seg.ax) * seg.dx + (wz - seg.az) * seg.dz) / seg.lenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const px = seg.ax + seg.dx * t;
+          const pz = seg.az + seg.dz * t;
+          const dSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
+          if (dSq < minDistSq) minDistSq = dSq;
+        }
+        const d = Math.sqrt(minDistSq) / wm.halfWidthM;
+        if (d < 1.32) {
+          f = d <= 0.86 ? 1 : 1 - smooth((d - 0.86) / 0.46);
+        }
+      } else {
+        const dx = wx - sp.centerX;
+        const dz = wz - sp.centerZ;
+        const lx = (dx * wm.cos - dz * wm.sin) / sp.radiusX;
+        const lz = (dx * wm.sin + dz * wm.cos) / sp.radiusZ;
+        const d = Math.sqrt(lx * lx + lz * lz);
+        if (d < 1.32) {
+          f = d <= 0.86 ? 1 : 1 - smooth((d - 0.86) / 0.46);
+        }
+      }
       if (f > best) {
         best = f;
         levelY = sp.levelY;
@@ -611,8 +706,9 @@ export class CorridorWorld implements WorldRuntime {
       const lz = dx * br.sin + dz * br.cos;
       const absLx = Math.abs(lx);
       const absLz = Math.abs(lz);
-      if (absLx < br.halfW + 14 && absLz < br.halfL + 160) {
-        const zBlend = absLz <= br.halfL + 3 ? 1 : 1 - smooth((absLz - (br.halfL + 3)) / 157);
+      const ramp = br.rampLenM;
+      if (absLx < br.halfW + 14 && absLz < br.halfL + ramp) {
+        const zBlend = absLz <= br.halfL + 3 ? 1 : 1 - smooth((absLz - (br.halfL + 3)) / Math.max(8, ramp - 3));
         const xBlend = 1 - smooth(Math.max(0, absLx - (br.halfW + 1.2)) / 12.8);
         const onDeck = absLx <= br.halfW + 0.5 && absLz <= br.halfL + 2.0;
         return {

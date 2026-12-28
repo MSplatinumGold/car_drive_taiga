@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
+  Flag,
   MapPin,
   Package,
   RefreshCw,
@@ -21,11 +23,13 @@ import {
   type DeliveryJobOffer,
   type JobPayoutResult,
 } from '../game/jobs';
+import { MISSION_KIND_META } from '../game/missions';
 import type { SaveState } from '../game/types';
 
 interface JobsModalProps {
   save: SaveState;
   offers: DeliveryJobOffer[];
+  missions: DeliveryJobOffer[];
   activeJob: ActiveDeliveryJob | null;
   lastPayout: JobPayoutResult | null;
   trailerAttached: boolean;
@@ -65,6 +69,7 @@ function fmtTime(sec: number): string {
 export function JobsModal({
   save,
   offers,
+  missions,
   activeJob,
   lastPayout,
   trailerAttached,
@@ -75,10 +80,12 @@ export function JobsModal({
   onCancel,
   onDismissPayout,
 }: JobsModalProps) {
+  const [tab, setTab] = useState<'cargo' | 'missions'>('cargo');
   const spec = VEHICLE_SPECS[save.activeVehicle];
   const vOwned = save.vehicles[save.activeVehicle];
   const vLimit = VEHICLE_CARGO_LIMITS[save.activeVehicle];
   const lvl = calcVehicleLevel(vOwned.xp);
+  const shownList = tab === 'cargo' ? offers : missions;
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060b14]/76 p-4">
@@ -196,7 +203,11 @@ export function JobsModal({
                       <span className="text-slate-400">· {activeJob.offer.distanceKm.toFixed(2)} км</span>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-300">
-                      <span>{formatCargoListSummary(activeJob.offer.cargoItems)}</span>
+                      <span>
+                        {activeJob.offer.missionKind === 'taxi'
+                          ? 'Пассажир в салоне'
+                          : formatCargoListSummary(activeJob.offer.cargoItems)}
+                      </span>
                       <span className="inline-flex items-center gap-1 tabular-nums">
                         <Clock className="h-3.5 w-3.5 text-sky-300" />
                         {fmtTime(activeJob.elapsedSec)} / {fmtTime(activeJob.offer.parTimeSec)}
@@ -204,7 +215,9 @@ export function JobsModal({
                       {activeJob.stage === 'deliver' && (
                         <span className="inline-flex items-center gap-1 tabular-nums text-emerald-300">
                           <ShieldCheck className="h-3.5 w-3.5" />
-                          {activeJob.lastIntegrityPct}% ({activeJob.attachedCount}/{activeJob.offer.cargoItems.length})
+                          {activeJob.offer.missionKind === 'taxi'
+                            ? `Комфорт ${activeJob.lastIntegrityPct}%`
+                            : `${activeJob.lastIntegrityPct}% (${activeJob.attachedCount}/${activeJob.offer.cargoItems.length})`}
                         </span>
                       )}
                     </div>
@@ -227,10 +240,31 @@ export function JobsModal({
               </div>
             )}
 
-            {/* Offers header */}
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Доступные заказы ({offers.length})
+            {/* Tabs & refresh header */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setTab('cargo')}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    tab === 'cargo'
+                      ? 'border-amber-400 bg-amber-500/18 text-amber-200'
+                      : 'border-slate-400/20 bg-[#0b1220] text-slate-300 hover:border-slate-400/40'
+                  }`}
+                >
+                  <Package className="h-3.5 w-3.5" />
+                  Доставка ({offers.length})
+                </button>
+                <button
+                  onClick={() => setTab('missions')}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    tab === 'missions'
+                      ? 'border-amber-400 bg-amber-500/18 text-amber-200'
+                      : 'border-slate-400/20 bg-[#0b1220] text-slate-300 hover:border-slate-400/40'
+                  }`}
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  Спецмиссии ({missions.length})
+                </button>
               </div>
               <button
                 onClick={onRefresh}
@@ -241,10 +275,11 @@ export function JobsModal({
               </button>
             </div>
 
-            {/* Job offer cards */}
+            {/* Offer / Mission cards */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {offers.map((offer) => {
+              {shownList.map((offer) => {
                 const diff = DIFFICULTY_META[offer.difficulty];
+                const mMeta = offer.missionKind ? MISSION_KIND_META[offer.missionKind] : null;
                 const needTrailer = offer.requiresTrailer && !trailerAttached;
                 const disabled = Boolean(activeJob) || isBrokenDown || needTrailer;
                 const disabledReason = activeJob
@@ -267,8 +302,12 @@ export function JobsModal({
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div className="text-sm font-bold text-white">{offer.title}</div>
-                        <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${diff.cls}`}>
-                          {diff.label}
+                        <span
+                          className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            mMeta ? mMeta.badgeCls : diff.cls
+                          }`}
+                        >
+                          {mMeta ? mMeta.label : diff.label}
                         </span>
                       </div>
 
@@ -281,14 +320,24 @@ export function JobsModal({
                       <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400">
                         <span className="tabular-nums text-slate-200">{offer.distanceKm.toFixed(2)} км</span>
                         <span>·</span>
-                        <span className="tabular-nums">{offer.totalMassKg} кг</span>
+                        <span className="tabular-nums">
+                          {offer.missionKind === 'taxi' ? 'Без груза' : `${offer.totalMassKg} кг`}
+                        </span>
                         <span>·</span>
                         <span className="tabular-nums">норма {fmtTime(offer.parTimeSec)}</span>
                       </div>
 
                       <div className="mt-1 text-[11px] text-slate-300">
-                        {formatCargoListSummary(offer.cargoItems)}
+                        {offer.missionKind === 'taxi'
+                          ? 'Поездка с пассажиром до точки назначения'
+                          : formatCargoListSummary(offer.cargoItems)}
                       </div>
+
+                      {offer.missionNote && (
+                        <div className="mt-1.5 rounded border border-slate-400/15 bg-[#131d31] px-2 py-1 text-[10px] text-slate-300">
+                          {offer.missionNote}
+                        </div>
+                      )}
 
                       {offer.requiresTrailer && (
                         <div className="mt-1.5 inline-flex items-center gap-1 rounded border border-amber-400/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
@@ -317,7 +366,7 @@ export function JobsModal({
                             : 'cursor-pointer bg-amber-500 text-slate-950 hover:bg-amber-400'
                         }`}
                       >
-                        {disabledReason ? disabledReason : 'Взять заказ'}
+                        {disabledReason ? disabledReason : offer.missionKind ? 'Взять миссию' : 'Взять заказ'}
                       </button>
                     </div>
                   </div>

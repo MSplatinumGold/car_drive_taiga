@@ -7,7 +7,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { TaigaAudioEngine } from './audio';
 import { BikePhysics } from './bikePhysics';
-import { buildCarRig, buildTrailerRig, CarRig, createCargoObject, TrailerRig } from './carBuilder';
+import { buildCarRig, buildSemiTrailerRig, buildTrailerRig, CarRig, createCargoObject, TrailerRig } from './carBuilder';
 import {
   buildCharacterRig,
   getDriverSeatLocalPos,
@@ -26,6 +26,7 @@ import {
   getCargoMeshScaleForZone,
   getCargoZoneLocalOffset,
   getDefaultCargoZonesForVehicle,
+  isSemiTractorId,
   getLocationById,
   GRAPHICS_PRESETS,
   MAX_SAFE_MONEY_RUB,
@@ -42,6 +43,21 @@ import {
   WORLD_LOCATIONS,
 } from './constants';
 import { buildEnvironment, EnvironmentBundle } from './environmentBuilder';
+import {
+  calcRarePartSellPriceRub,
+  calcVehicleSellPriceRub,
+  getRarePartById,
+  getUsedMarketRotationSlot,
+  getUsedVehicleListings,
+  MARKET_REFRESH_COST_RUB,
+  RARE_PART_CATEGORY_LABELS,
+  USED_MARKET_REFRESH_COST_RUB,
+} from './markets';
+import {
+  calculateMissionPayout,
+  generateSpecialMissions,
+  MISSION_KIND_META,
+} from './missions';
 import { VehiclePhysics } from './physics';
 import { SnowEffectsSystem } from './snowSystem';
 import {
@@ -108,8 +124,40 @@ import {
 } from './multiplayerClient';
 import { RemoteCarsSystem } from './remoteCars';
 import {
+  calcOutfitBundlePrice,
+  getClothingItem,
+  isBootsColorOwned,
+  isClothingOwned,
+  isHatKindOwned,
+  isJacketColorOwned,
+  isPantsColorOwned,
+  OUTFIT_BUNDLES,
+  type ClothingItem,
+} from './clothing';
+import {
+  applyRepairDiscount,
+  calcPropertySellPriceRub,
+  getBestPropertyRepairDiscountPct,
+  getPropertyById,
+  getPropertySpawnCoords,
+  isPropertyOwned,
+} from './properties';
+import {
+  calcBusinessCashflow,
+  calcBusinessSellPriceRub,
+  calcBusinessUpgradeCostRub,
+  EMPLOYEE_ROLES,
+  getBusinessById,
+  getBusinessSpawnCoords,
+  getOwnedBusiness,
+  isBusinessOwned,
+  MAX_COMPANY_EMPLOYEES,
+} from './company';
+import type { EmployeeRole } from './types';
+import {
   MP_COLLISION_COOLDOWN_MS,
   resolveCarPairCollision,
+  sanitizeAccessoryKind,
   sanitizeCharacterProfile,
   sanitizeColor,
   sanitizeHatKind,
@@ -323,6 +371,8 @@ export class TaigaGameEngine {
   private mpClient: MultiplayerClient;
   private remoteCars: RemoteCarsSystem;
   private localPairCooldowns = new Map<string, number>();
+  private marketRefreshNonce = 0;
+  private usedMarketRefreshNonce = 0;
 
   private winchLine: THREE.Line;
   private droppedMeshes = new Map<number, THREE.Object3D>();
@@ -337,6 +387,7 @@ export class TaigaGameEngine {
   private jobBeaconMat: THREE.MeshBasicMaterial;
   private jobBeaconBeamMat: THREE.MeshBasicMaterial;
   private jobOffers: DeliveryJobOffer[] = [];
+  private missionOffers: DeliveryJobOffer[] = [];
   private activeJob: ActiveDeliveryJob | null = null;
   private lastJobPayout: JobPayoutResult | null = null;
   private jobSeed = 104729;
@@ -561,6 +612,16 @@ export class TaigaGameEngine {
         this.shakeIntensity = Math.min(1.0, this.shakeIntensity + strength * 0.65);
         this.audio.playImpact(strength);
         this.physics.applyWearFromImpact(strength, isFront);
+        if (this.activeJob && this.activeJob.stage === 'deliver' && strength >= 0.25) {
+          this.activeJob.hardImpacts = (this.activeJob.hardImpacts ?? 0) + 1;
+          if (this.activeJob.offer.missionKind === 'taxi') {
+            this.activeJob.lastIntegrityPct = Math.max(
+              20,
+              Math.round((1 - this.activeJob.hardImpacts * 0.18) * 100)
+            );
+            this.showToast('Осторожнее — пассажир недоволен ударом!', 'warn');
+          }
+        }
         if (strength >= 0.35) {
           this.persistAndNotify();
         }
@@ -676,7 +737,9 @@ export class TaigaGameEngine {
     this.driverRig = this.mountDriverRig(this.save.activeVehicle);
     this.scene.add(this.carRig.root);
 
-    this.trailerRig = buildTrailerRig(this.save.graphics.materialTier, this.textures, castShad);
+    this.trailerRig = isSemiTractorId(this.save.activeVehicle)
+      ? buildSemiTrailerRig(this.save.graphics.materialTier, this.textures, castShad)
+      : buildTrailerRig(this.save.graphics.materialTier, this.textures, castShad);
     this.trailerRig.root.visible = this.physics.trailerAttached;
     this.scene.add(this.trailerRig.root);
 
@@ -952,15 +1015,7 @@ export class TaigaGameEngine {
       this.env.updateLods(this.camera.position, next.drawDistance);
 
       this.rebuildCarRig();
-      this.scene.remove(this.trailerRig.root);
-      this.trailerRig.dispose();
-      this.trailerRig = buildTrailerRig(
-        next.materialTier,
-        this.textures,
-        !this.isSoftwareGl && next.shadowMapSize > 0
-      );
-      this.trailerRig.root.visible = this.physics.trailerAttached;
-      this.scene.add(this.trailerRig.root);
+      this.rebuildTrailerRig();
       this.syncCargoVisuals();
       this.remoteCars.setGraphics(
         next.materialTier,
@@ -1240,7 +1295,17 @@ export class TaigaGameEngine {
     this.trailerRig.root.visible = next;
     this.syncCargoVisuals();
     this.audio.playClick(next);
-    this.showToast(next ? 'Прицеп прицеплен' : 'Прицеп отцеплен', next ? 'good' : 'info');
+    const semi = isSemiTractorId(this.save.activeVehicle);
+    this.showToast(
+      semi
+        ? next
+          ? 'Полуприцеп сцеплен'
+          : 'Полуприцеп отцеплен'
+        : next
+          ? 'Прицеп прицеплен'
+          : 'Прицеп отцеплен',
+      next ? 'good' : 'info'
+    );
     this.persistAndNotify();
   }
 
@@ -1538,7 +1603,8 @@ export class TaigaGameEngine {
       return;
     }
     const vState = this.save.vehicles[this.save.activeVehicle];
-    const cost = calcPartRepairCostRub(part, vState.wear[part]);
+    const discountPct = getBestPropertyRepairDiscountPct(this.save.economy.ownedProperties);
+    const cost = applyRepairDiscount(calcPartRepairCostRub(part, vState.wear[part]), discountPct);
     if (cost <= 0) {
       this.showToast('Узел в норме', 'info');
       return;
@@ -1553,7 +1619,8 @@ export class TaigaGameEngine {
     vState.wear[part] = 1;
     this.physics.syncBreakdownState();
     this.audio.playClick(true);
-    this.showToast(`Ремонт выполнен (−${cost.toLocaleString('ru-RU')} ₽)`, 'good');
+    const discountSuffix = discountPct > 0 ? ` · скидка −${discountPct}%` : '';
+    this.showToast(`Ремонт выполнен (−${cost.toLocaleString('ru-RU')} ₽${discountSuffix})`, 'good');
     this.persistAndNotify();
   }
 
@@ -1563,10 +1630,12 @@ export class TaigaGameEngine {
       return;
     }
     const vState = this.save.vehicles[this.save.activeVehicle];
+    const discountPct = getBestPropertyRepairDiscountPct(this.save.economy.ownedProperties);
     const parts: (keyof typeof REPAIR_FULL_COST_RUB)[] = ['engine', 'suspension', 'brakes', 'tires'];
+    // Суммируем уже со скидкой, чтобы цена «Починить всё» точно совпадала с суммой кнопок по узлам
     let total = 0;
     for (const p of parts) {
-      total += calcPartRepairCostRub(p, vState.wear[p]);
+      total += applyRepairDiscount(calcPartRepairCostRub(p, vState.wear[p]), discountPct);
     }
     if (total <= 0) {
       this.showToast('Машина полностью исправна', 'info');
@@ -1582,7 +1651,8 @@ export class TaigaGameEngine {
     vState.wear = { engine: 1, suspension: 1, brakes: 1, tires: 1 };
     this.physics.syncBreakdownState();
     this.audio.playClick(true);
-    this.showToast(`Полный ремонт (−${total.toLocaleString('ru-RU')} ₽)`, 'good');
+    const discountSuffix = discountPct > 0 ? ` · скидка −${discountPct}%` : '';
+    this.showToast(`Полный ремонт (−${total.toLocaleString('ru-RU')} ₽${discountSuffix})`, 'good');
     this.persistAndNotify();
   }
 
@@ -1701,6 +1771,8 @@ export class TaigaGameEngine {
 
   private ensureJobOffers(): void {
     const mode = this.world.mode;
+    const activeVid = this.save.activeVehicle;
+    const activeLivery = this.save.vehicles[activeVid].livery ?? 'stock';
     if (
       this.jobOffers.length === 0 ||
       this.jobOffers[0].worldMode !== mode
@@ -1710,8 +1782,25 @@ export class TaigaGameEngine {
         mode,
         worldX,
         worldZ,
-        this.save.activeVehicle,
+        activeVid,
         this.physics.trailerAttached,
+        this.jobSeed
+      );
+    }
+    const expectedMinMissions = activeVid === 'bicycle' ? 1 : 4;
+    if (
+      this.missionOffers.length === 0 ||
+      this.missionOffers[0].worldMode !== mode ||
+      (activeVid === 'bicycle' && this.missionOffers.length > 1) ||
+      (activeVid !== 'bicycle' && this.missionOffers.length < expectedMinMissions)
+    ) {
+      const { worldX, worldZ } = this.getCurrentWorldCoords();
+      this.missionOffers = generateSpecialMissions(
+        mode,
+        worldX,
+        worldZ,
+        activeVid,
+        activeLivery,
         this.jobSeed
       );
     }
@@ -1719,12 +1808,14 @@ export class TaigaGameEngine {
 
   public getJobUiState(): {
     offers: DeliveryJobOffer[];
+    missions: DeliveryJobOffer[];
     activeJob: ActiveDeliveryJob | null;
     lastPayout: JobPayoutResult | null;
   } {
     this.ensureJobOffers();
     return {
       offers: this.jobOffers,
+      missions: this.missionOffers,
       activeJob: this.activeJob
         ? {
             ...this.activeJob,
@@ -1738,12 +1829,21 @@ export class TaigaGameEngine {
   public refreshJobOffers(): void {
     this.jobSeed = (this.jobSeed + 7919 + Math.floor(Math.random() * 997)) >>> 0;
     const { worldX, worldZ } = this.getCurrentWorldCoords();
+    const activeVid = this.save.activeVehicle;
     this.jobOffers = generateJobOffers(
       this.world.mode,
       worldX,
       worldZ,
-      this.save.activeVehicle,
+      activeVid,
       this.physics.trailerAttached,
+      this.jobSeed
+    );
+    this.missionOffers = generateSpecialMissions(
+      this.world.mode,
+      worldX,
+      worldZ,
+      activeVid,
+      this.save.vehicles[activeVid].livery ?? 'stock',
       this.jobSeed
     );
     this.audio.playClick(true);
@@ -1849,15 +1949,26 @@ export class TaigaGameEngine {
     if (this.physics.isBrokenDown) {
       return { ok: false, reason: 'Автомобиль неисправен — сначала заправьтесь или отремонтируйте' };
     }
-    const offer = this.jobOffers.find((o) => o.id === offerId);
+    const offer =
+      this.jobOffers.find((o) => o.id === offerId) ??
+      this.missionOffers.find((o) => o.id === offerId);
     if (!offer) {
       return { ok: false, reason: 'Заказ устарел — обновите список' };
+    }
+    if (
+      this.save.activeVehicle === 'bicycle' &&
+      offer.missionKind &&
+      offer.missionKind !== 'fragile_express'
+    ) {
+      this.showToast('Эта миссия доступна только на автомобиле', 'warn');
+      return { ok: false, reason: 'Нужен автомобиль' };
     }
     if (offer.requiresTrailer && !this.physics.trailerAttached) {
       this.showToast('Для этого заказа нужен прицеп (Y)', 'warn');
       return { ok: false, reason: 'Прицепите прицеп (Y)' };
     }
 
+    const isPassengerMission = offer.missionKind === 'taxi';
     const { worldX, worldZ } = this.getCurrentWorldCoords();
     const distToFrom = Math.hypot(offer.fromX - worldX, offer.fromZ - worldZ);
     const pickupRad = this.getJobTargetRadius(offer, 'pickup');
@@ -1865,22 +1976,36 @@ export class TaigaGameEngine {
 
     this.lastJobPayout = null;
     if (canLoadNow) {
-      const { ids, zoneSummary } = this.loadJobCargo(offer);
-      if (ids.length === 0) {
-        return { ok: false, reason: 'Нет свободного места для погрузки груза' };
+      if (isPassengerMission) {
+        this.activeJob = {
+          offer,
+          stage: 'deliver',
+          elapsedSec: 0,
+          cargoIds: [],
+          lastIntegrityPct: 100,
+          attachedCount: 1,
+          hardImpacts: 0,
+        };
+        this.showToast(`Пассажир в салоне! Везём в: ${offer.toName}`, 'good');
+      } else {
+        const { ids, zoneSummary } = this.loadJobCargo(offer);
+        if (ids.length === 0) {
+          return { ok: false, reason: 'Нет свободного места для погрузки груза' };
+        }
+        this.activeJob = {
+          offer,
+          stage: 'deliver',
+          elapsedSec: 0,
+          cargoIds: ids,
+          lastIntegrityPct: 100,
+          attachedCount: ids.length,
+          hardImpacts: 0,
+        };
+        this.showToast(
+          `Погружено (${zoneSummary})! Везём в: ${offer.toName}`,
+          'good'
+        );
       }
-      this.activeJob = {
-        offer,
-        stage: 'deliver',
-        elapsedSec: 0,
-        cargoIds: ids,
-        lastIntegrityPct: 100,
-        attachedCount: ids.length,
-      };
-      this.showToast(
-        `Погружено (${zoneSummary})! Везём в: ${offer.toName}`,
-        'good'
-      );
     } else {
       this.activeJob = {
         offer,
@@ -1889,8 +2014,14 @@ export class TaigaGameEngine {
         cargoIds: [],
         lastIntegrityPct: 100,
         attachedCount: 0,
+        hardImpacts: 0,
       };
-      this.showToast(`Едьте на погрузку: ${offer.fromName}`, 'info');
+      this.showToast(
+        isPassengerMission
+          ? `Едьте к пассажиру: ${offer.fromName}`
+          : `Едьте на погрузку: ${offer.fromName}`,
+        'info'
+      );
     }
     const nextTut = getNextTutorialStage(this.save.economy.tutorialStage, 'job_accepted');
     if (nextTut !== this.save.economy.tutorialStage) {
@@ -1926,6 +2057,18 @@ export class TaigaGameEngine {
     if (dist > rad) return false;
 
     if (job.stage === 'pickup') {
+      if (job.offer.missionKind === 'taxi') {
+        job.stage = 'deliver';
+        job.attachedCount = 1;
+        job.lastIntegrityPct = 100;
+        job.hardImpacts = 0;
+        this.jobAutoCooldown = 1.5;
+        this.audio.playClick(true);
+        this.showToast(`Пассажир сел! Везём в: ${job.offer.toName}`, 'good');
+        this.callbacks.onJobsUpdate?.();
+        this.emitHud();
+        return true;
+      }
       if (job.offer.requiresTrailer && !this.physics.trailerAttached) {
         this.showToast('Для погрузки прицепите прицеп (Y)', 'warn');
         return false;
@@ -1939,6 +2082,7 @@ export class TaigaGameEngine {
       job.stage = 'deliver';
       job.attachedCount = ids.length;
       job.lastIntegrityPct = 100;
+      job.hardImpacts = 0;
       this.jobAutoCooldown = 1.5;
       this.audio.playClick(true);
       this.showToast(
@@ -1950,7 +2094,7 @@ export class TaigaGameEngine {
       return true;
     }
 
-    // Сдача заказа: учитываем только реально закреплённые на машине/прицепе места этого заказа
+    // Сдача заказа/миссии: учитываем только реально закреплённые на машине/прицепе места
     const idSet = new Set(job.cargoIds);
     const arrivedIntegrities: number[] = [];
     for (const item of this.physics.rackCargo) {
@@ -1959,11 +2103,18 @@ export class TaigaGameEngine {
       }
     }
 
-    const payoutCore = calculateJobPayout(job.offer, arrivedIntegrities, job.elapsedSec);
     const vState = this.save.vehicles[this.save.activeVehicle];
+    const payoutCore = calculateMissionPayout(
+      job.offer,
+      arrivedIntegrities,
+      job.elapsedSec,
+      job.hardImpacts ?? 0,
+      vState.livery ?? 'stock'
+    );
     const prevLevel = calcVehicleLevel(vState.xp).level;
     vState.xp = Math.min(MAX_SAFE_XP, vState.xp + payoutCore.xpEarned);
     const newLevel = calcVehicleLevel(vState.xp).level;
+    this.physics.refreshPerformanceBonuses();
 
     const wasTutorial = this.save.economy.tutorialStage !== 'completed';
     const tutBonus =
@@ -1999,14 +2150,23 @@ export class TaigaGameEngine {
     this.removeJobCargoIds(job.cargoIds);
     this.activeJob = null;
     this.jobBeaconGroup.visible = false;
-    // Обновляем доску заказов рядом с новой точкой выгрузки
+    // Обновляем доску заказов и спецмиссий рядом с новой точкой выгрузки
     this.jobSeed = (this.jobSeed + 1009) >>> 0;
+    const activeVid = this.save.activeVehicle;
     this.jobOffers = generateJobOffers(
       this.world.mode,
       worldX,
       worldZ,
-      this.save.activeVehicle,
+      activeVid,
       this.physics.trailerAttached,
+      this.jobSeed
+    );
+    this.missionOffers = generateSpecialMissions(
+      this.world.mode,
+      worldX,
+      worldZ,
+      activeVid,
+      vState.livery ?? 'stock',
       this.jobSeed
     );
 
@@ -2056,7 +2216,13 @@ export class TaigaGameEngine {
 
     this.jobBeaconGroup.visible = true;
     this.jobBeaconGroup.position.set(lx, groundY + 0.25, lz);
-    const colHex = job.stage === 'pickup' ? 0xf59e0b : 0x10b981;
+    const colHex = job.offer.missionKind
+      ? job.stage === 'pickup'
+        ? MISSION_KIND_META[job.offer.missionKind].beaconHex
+        : 0x10b981
+      : job.stage === 'pickup'
+      ? 0xf59e0b
+      : 0x10b981;
     this.jobBeaconMat.color.setHex(colHex);
     this.jobBeaconBeamMat.color.setHex(colHex);
     const pulse = 1 + Math.sin(this.totalTimeSec * 4.2) * 0.08;
@@ -2289,6 +2455,7 @@ export class TaigaGameEngine {
     const prevLvl = calcVehicleLevel(vState.xp).level;
     vState.xp = Math.max(0, Math.min(MAX_SAFE_XP, vState.xp + delta));
     const nextLvl = calcVehicleLevel(vState.xp).level;
+    this.physics.refreshPerformanceBonuses();
     if (nextLvl > prevLvl) {
       this.showToast(
         `${VEHICLE_SPECS[this.save.activeVehicle].name}: новый уровень ${nextLvl}`,
@@ -2326,6 +2493,7 @@ export class TaigaGameEngine {
       v.rareParts = [];
       v.owned = id === 'zhiguli';
     }
+    this.physics.refreshPerformanceBonuses();
     this.showToast(`Экономика сброшена (${STARTING_MONEY_RUB} ₽)`, 'warn');
     this.persistAndNotify();
   }
@@ -2344,6 +2512,7 @@ export class TaigaGameEngine {
     this.syncBikeFromPhysics();
     this.physics.setTrailerAttached(this.save.activeVehicle === 'bicycle' ? false : this.save.trailerAttached);
     this.rebuildCarRig();
+    this.rebuildTrailerRig();
     this.applyGraphicsSettings(this.save.graphics);
     this.audio.setSettings(this.save.audio);
     if (this.save.worldMode !== prevWorldMode) {
@@ -2353,6 +2522,17 @@ export class TaigaGameEngine {
     this.persistAndNotify();
     this.syncMpProfile();
     return { ok: true };
+  }
+
+  private rebuildTrailerRig(): void {
+    const castShad = !this.isSoftwareGl && this.save.graphics.shadowMapSize > 0;
+    this.scene.remove(this.trailerRig.root);
+    this.trailerRig.dispose();
+    this.trailerRig = isSemiTractorId(this.save.activeVehicle)
+      ? buildSemiTrailerRig(this.save.graphics.materialTier, this.textures, castShad)
+      : buildTrailerRig(this.save.graphics.materialTier, this.textures, castShad);
+    this.trailerRig.root.visible = this.physics.trailerAttached;
+    this.scene.add(this.trailerRig.root);
   }
 
   // --- Free Sandbox Garage & Tuning (Everything is FREE!) ---
@@ -2366,10 +2546,15 @@ export class TaigaGameEngine {
     this.save.activeVehicle = id;
     const owned = this.save.vehicles[id];
     this.physics.loadVehicle(id, owned, true);
+    if (this.physics.trailerAttached) {
+      this.physics.snapTrailerBehindCar();
+    }
     if (id === 'bicycle') {
       this.syncBikeFromPhysics();
     }
     this.rebuildCarRig();
+    this.rebuildTrailerRig();
+    this.syncCargoVisuals();
     this.audio.playClick(true);
     this.showToast(`Выбрано: ${VEHICLE_SPECS[id].name}`, 'good');
     this.persistAndNotify();
@@ -2409,32 +2594,515 @@ export class TaigaGameEngine {
     this.syncMpProfile();
   }
 
+  private applyClothingItemToCharacter(item: ClothingItem): void {
+    const ch = this.save.economy.character;
+    if (item.category === 'jacket' && item.colorHex) {
+      ch.jacketColor = item.colorHex;
+    } else if (item.category === 'pants' && item.colorHex) {
+      ch.pantsColor = item.colorHex;
+    } else if (item.category === 'boots' && item.colorHex) {
+      ch.bootsColor = item.colorHex;
+    } else if (item.category === 'hat' && item.hatKind) {
+      ch.hatKind = item.hatKind;
+    } else if (item.category === 'accessory' && item.accessoryKind) {
+      ch.accessoryKind = item.accessoryKind;
+    }
+  }
+
   public updateCharacter(
-    patch: Partial<Pick<CharacterAppearance, 'name' | 'jacketColor' | 'pantsColor' | 'hatKind'>>
+    patch: Partial<
+      Pick<
+        CharacterAppearance,
+        'name' | 'jacketColor' | 'pantsColor' | 'bootsColor' | 'hatKind' | 'accessoryKind'
+      >
+    >
   ): void {
     const ch = this.save.economy.character;
+    const owned = ch.ownedClothingIds;
     if (patch.name !== undefined) {
       ch.name = sanitizeNickname(patch.name, DEFAULT_CHARACTER.name);
     }
     if (patch.jacketColor !== undefined) {
-      ch.jacketColor = sanitizeColor(patch.jacketColor, DEFAULT_CHARACTER.jacketColor);
+      const col = sanitizeColor(patch.jacketColor, DEFAULT_CHARACTER.jacketColor);
+      if (isJacketColorOwned(col, owned)) {
+        ch.jacketColor = col;
+      } else {
+        this.showToast('Эта куртка ещё не куплена — откройте «Магазин одежды»', 'info');
+      }
     }
     if (patch.pantsColor !== undefined) {
-      ch.pantsColor = sanitizeColor(patch.pantsColor, DEFAULT_CHARACTER.pantsColor);
+      const col = sanitizeColor(patch.pantsColor, DEFAULT_CHARACTER.pantsColor);
+      if (isPantsColorOwned(col, owned)) {
+        ch.pantsColor = col;
+      } else {
+        this.showToast('Эти штаны ещё не куплены — откройте «Магазин одежды»', 'info');
+      }
+    }
+    if (patch.bootsColor !== undefined) {
+      const col = sanitizeColor(patch.bootsColor, DEFAULT_CHARACTER.bootsColor);
+      if (isBootsColorOwned(col, owned)) {
+        ch.bootsColor = col;
+      } else {
+        this.showToast('Эта обувь ещё не куплена — откройте «Магазин одежды»', 'info');
+      }
     }
     if (patch.hatKind !== undefined) {
-      ch.hatKind = sanitizeHatKind(patch.hatKind, DEFAULT_CHARACTER.hatKind);
+      const hat = sanitizeHatKind(patch.hatKind, DEFAULT_CHARACTER.hatKind);
+      if (isHatKindOwned(hat, owned)) {
+        ch.hatKind = hat;
+      } else {
+        this.showToast('Этот головной убор ещё не куплен — откройте «Магазин одежды»', 'info');
+      }
+    }
+    if (patch.accessoryKind !== undefined) {
+      const acc = sanitizeAccessoryKind(patch.accessoryKind, DEFAULT_CHARACTER.accessoryKind);
+      const accOwned =
+        acc === 'none' || isClothingOwned(`acc_${acc}`, owned);
+      if (accOwned) {
+        ch.accessoryKind = acc;
+      } else {
+        this.showToast('Этот аксессуар ещё не куплен — откройте «Магазин одежды»', 'info');
+      }
     }
     this.driverRig.setAppearance(ch);
     this.persistAndNotify();
     this.syncMpProfile(ch.name);
   }
 
+  public buyClothingItem(itemId: string): { ok: boolean; error?: string } {
+    const item = getClothingItem(itemId);
+    if (!item) return { ok: false, error: 'Вещь не найдена' };
+    const eco = this.save.economy;
+    const ch = eco.character;
+    if (isClothingOwned(itemId, ch.ownedClothingIds)) {
+      return this.equipClothingItem(itemId);
+    }
+    if (eco.moneyRub < item.priceRub) {
+      const msg = `Недостаточно средств: нужно ${item.priceRub.toLocaleString('ru-RU')} ₽`;
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    eco.moneyRub -= item.priceRub;
+    eco.totalSpentRub += item.priceRub;
+    ch.ownedClothingIds = Array.from(new Set([...ch.ownedClothingIds, item.id]));
+    this.applyClothingItemToCharacter(item);
+    this.driverRig.setAppearance(ch);
+    this.showToast(`Куплено и надето: ${item.name} (−${item.priceRub.toLocaleString('ru-RU')} ₽)`, 'good');
+    this.persistAndNotify();
+    this.syncMpProfile(ch.name);
+    return { ok: true };
+  }
+
+  public equipClothingItem(itemId: string): { ok: boolean; error?: string } {
+    const item = getClothingItem(itemId);
+    if (!item) return { ok: false, error: 'Вещь не найдена' };
+    const ch = this.save.economy.character;
+    if (!isClothingOwned(itemId, ch.ownedClothingIds)) {
+      const msg = 'Сначала купите эту вещь в магазине одежды';
+      this.showToast(msg, 'info');
+      return { ok: false, error: msg };
+    }
+    this.applyClothingItemToCharacter(item);
+    this.driverRig.setAppearance(ch);
+    this.showToast(`Надето: ${item.name}`, 'info');
+    this.persistAndNotify();
+    this.syncMpProfile(ch.name);
+    return { ok: true };
+  }
+
+  public buyOutfitBundle(bundleId: string): { ok: boolean; error?: string } {
+    const bundle = OUTFIT_BUNDLES.find((b) => b.id === bundleId);
+    if (!bundle) return { ok: false, error: 'Комплект не найден' };
+    const eco = this.save.economy;
+    const ch = eco.character;
+    const { finalPrice, missingIds } = calcOutfitBundlePrice(bundle, ch.ownedClothingIds);
+    if (missingIds.length > 0 && eco.moneyRub < finalPrice) {
+      const msg = `Недостаточно средств: нужно ${finalPrice.toLocaleString('ru-RU')} ₽`;
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    if (missingIds.length > 0) {
+      eco.moneyRub -= finalPrice;
+      eco.totalSpentRub += finalPrice;
+      ch.ownedClothingIds = Array.from(new Set([...ch.ownedClothingIds, ...missingIds]));
+    }
+    for (const id of bundle.itemIds) {
+      const item = getClothingItem(id);
+      if (item) this.applyClothingItemToCharacter(item);
+    }
+    this.driverRig.setAppearance(ch);
+    this.showToast(
+      missingIds.length > 0
+        ? `Куплен и надет ${bundle.name} (−${finalPrice.toLocaleString('ru-RU')} ₽)`
+        : `Надет ${bundle.name}`,
+      missingIds.length > 0 ? 'good' : 'info'
+    );
+    this.persistAndNotify();
+    this.syncMpProfile(ch.name);
+    return { ok: true };
+  }
+
+  public buyProperty(propertyId: string): { ok: boolean; error?: string } {
+    const spec = getPropertyById(propertyId);
+    if (!spec) return { ok: false, error: 'Объект не найден' };
+    const eco = this.save.economy;
+    if (isPropertyOwned(propertyId, eco.ownedProperties)) {
+      return { ok: false, error: 'Объект уже в собственности' };
+    }
+    if (eco.moneyRub < spec.priceRub) {
+      const msg = `Недостаточно средств: нужно ${spec.priceRub.toLocaleString('ru-RU')} ₽`;
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    eco.moneyRub -= spec.priceRub;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + spec.priceRub);
+    eco.ownedProperties = [
+      ...eco.ownedProperties,
+      { id: spec.id, purchasedAt: Date.now() },
+    ];
+    this.audio.playClick(true);
+    this.showToast(
+      `Куплено: ${spec.name} (−${spec.priceRub.toLocaleString('ru-RU')} ₽)`,
+      'good'
+    );
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
+  public sellProperty(propertyId: string): { ok: boolean; error?: string } {
+    const spec = getPropertyById(propertyId);
+    if (!spec) return { ok: false, error: 'Объект не найден' };
+    const eco = this.save.economy;
+    if (!isPropertyOwned(propertyId, eco.ownedProperties)) {
+      return { ok: false, error: 'Объект не в собственности' };
+    }
+    const refund = calcPropertySellPriceRub(spec);
+    eco.ownedProperties = eco.ownedProperties.filter((p) => p.id !== propertyId);
+    eco.moneyRub = Math.min(MAX_SAFE_MONEY_RUB, eco.moneyRub + refund);
+    this.audio.playClick(true);
+    this.showToast(
+      `Продано: ${spec.name} (+${refund.toLocaleString('ru-RU')} ₽)`,
+      'info'
+    );
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
+  public teleportToProperty(propertyId: string): { ok: boolean; error?: string } {
+    const spec = getPropertyById(propertyId);
+    if (!spec) return { ok: false, error: 'Объект не найден' };
+    if (!isPropertyOwned(propertyId, this.save.economy.ownedProperties)) {
+      const msg = 'Сначала купите этот объект';
+      this.showToast(msg, 'info');
+      return { ok: false, error: msg };
+    }
+    if (!this.corridorWorld || this.world !== this.corridorWorld) {
+      const msg = 'Переезд к недвижимости доступен на карте Россия';
+      this.showToast(msg, 'info');
+      return { ok: false, error: msg };
+    }
+    const pos = getPropertySpawnCoords(spec);
+    if (!pos) {
+      const msg = 'Точка спавна объекта не найдена';
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    this.teleportToCoords(pos.x, pos.z);
+    this.showToast(`Перемещение к объекту: ${spec.name}`, 'good');
+    this.emitHud();
+    return { ok: true };
+  }
+
+  private syncBusinessStaffCounts(): void {
+    const eco = this.save.economy;
+    for (const biz of eco.ownedBusinesses) {
+      biz.staffCount = eco.employees.filter((e) => e.businessId === biz.id).length;
+    }
+  }
+
+  // Фиксирует накопленную прибыль конкретной точки перед сменой уровня или штата,
+  // чтобы изменения не пересчитывали уже прошедшее время задним числом
+  private settleBusinessProfit(businessId: string, nowMs: number): number {
+    const eco = this.save.economy;
+    const spec = getBusinessById(businessId);
+    const entry = getOwnedBusiness(businessId, eco.ownedBusinesses);
+    if (!spec || !entry) return 0;
+    const cf = calcBusinessCashflow(spec, entry, eco.employees, nowMs);
+    entry.lastCollectedAt = nowMs;
+    if (cf.pendingNetRub > 0) {
+      eco.moneyRub = Math.min(MAX_SAFE_MONEY_RUB, eco.moneyRub + cf.pendingNetRub);
+      eco.totalEarnedRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalEarnedRub + cf.pendingNetRub);
+    }
+    return cf.pendingNetRub;
+  }
+
+  public buyBusiness(businessId: string): { ok: boolean; error?: string } {
+    const spec = getBusinessById(businessId);
+    if (!spec) return { ok: false, error: 'Бизнес не найден' };
+    const eco = this.save.economy;
+    if (isBusinessOwned(businessId, eco.ownedBusinesses)) {
+      return { ok: false, error: 'Бизнес уже куплен' };
+    }
+    if (eco.moneyRub < spec.priceRub) {
+      const msg = `Недостаточно средств: нужно ${spec.priceRub.toLocaleString('ru-RU')} ₽`;
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    const now = Date.now();
+    eco.moneyRub -= spec.priceRub;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + spec.priceRub);
+    eco.ownedBusinesses = [
+      ...eco.ownedBusinesses,
+      {
+        id: spec.id,
+        purchasedAt: now,
+        level: 1,
+        staffCount: 0,
+        lastCollectedAt: now,
+      },
+    ];
+    this.audio.playClick(true);
+    this.showToast(
+      `Куплен бизнес: ${spec.name} (−${spec.priceRub.toLocaleString('ru-RU')} ₽)`,
+      'good'
+    );
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
+  public upgradeBusiness(businessId: string): { ok: boolean; error?: string } {
+    const spec = getBusinessById(businessId);
+    if (!spec) return { ok: false, error: 'Бизнес не найден' };
+    const eco = this.save.economy;
+    const entry = getOwnedBusiness(businessId, eco.ownedBusinesses);
+    if (!entry) return { ok: false, error: 'Бизнес не куплен' };
+    if (entry.level >= spec.maxLevel) {
+      return { ok: false, error: 'Достигнут максимальный уровень' };
+    }
+    const cost = calcBusinessUpgradeCostRub(spec, entry.level);
+    if (eco.moneyRub < cost) {
+      const msg = `Недостаточно средств: нужно ${cost.toLocaleString('ru-RU')} ₽`;
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    const settled = this.settleBusinessProfit(businessId, Date.now());
+    eco.moneyRub -= cost;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + cost);
+    entry.level += 1;
+    this.audio.playClick(true);
+    const settledNote = settled > 0 ? ` · собрано +${settled.toLocaleString('ru-RU')} ₽` : '';
+    this.showToast(
+      `${spec.name}: ур. ${entry.level} (−${cost.toLocaleString('ru-RU')} ₽${settledNote})`,
+      'good'
+    );
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
+  public sellBusiness(businessId: string): { ok: boolean; error?: string } {
+    const spec = getBusinessById(businessId);
+    if (!spec) return { ok: false, error: 'Бизнес не найден' };
+    const eco = this.save.economy;
+    const entry = getOwnedBusiness(businessId, eco.ownedBusinesses);
+    if (!entry) return { ok: false, error: 'Бизнес не куплен' };
+    const settled = this.settleBusinessProfit(businessId, Date.now());
+    const refund = calcBusinessSellPriceRub(spec, entry.level);
+    eco.ownedBusinesses = eco.ownedBusinesses.filter((b) => b.id !== businessId);
+    eco.employees = eco.employees.map((e) =>
+      e.businessId === businessId ? { ...e, businessId: null } : e
+    );
+    eco.moneyRub = Math.min(MAX_SAFE_MONEY_RUB, eco.moneyRub + refund);
+    this.syncBusinessStaffCounts();
+    this.audio.playClick(true);
+    const extra = settled > 0 ? ` + прибыль ${settled.toLocaleString('ru-RU')} ₽` : '';
+    this.showToast(
+      `Продан бизнес: ${spec.name} (+${refund.toLocaleString('ru-RU')} ₽${extra})`,
+      'info'
+    );
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
+  public collectBusinessProfit(businessId: string): { ok: boolean; collected: number } {
+    const spec = getBusinessById(businessId);
+    const eco = this.save.economy;
+    const entry = getOwnedBusiness(businessId, eco.ownedBusinesses);
+    if (!spec || !entry) return { ok: false, collected: 0 };
+    const now = Date.now();
+    const cf = calcBusinessCashflow(spec, entry, eco.employees, now);
+    if (cf.pendingNetRub <= 0) {
+      this.showToast('Пока нечего собирать', 'info');
+      return { ok: false, collected: 0 };
+    }
+    const collected = this.settleBusinessProfit(businessId, now);
+    this.audio.playClick(true);
+    this.showToast(
+      `Собрано с «${spec.name}»: +${collected.toLocaleString('ru-RU')} ₽`,
+      'good'
+    );
+    this.persistAndNotify();
+    return { ok: true, collected };
+  }
+
+  public collectAllBusinessProfits(): { ok: boolean; collected: number } {
+    const eco = this.save.economy;
+    const now = Date.now();
+    let total = 0;
+    for (const entry of eco.ownedBusinesses) {
+      const spec = getBusinessById(entry.id);
+      if (!spec) continue;
+      const cf = calcBusinessCashflow(spec, entry, eco.employees, now);
+      if (cf.pendingNetRub > 0) {
+        total += this.settleBusinessProfit(entry.id, now);
+      }
+    }
+    if (total <= 0) {
+      this.showToast('Прибыль ещё не накопилась', 'info');
+      return { ok: false, collected: 0 };
+    }
+    this.audio.playClick(true);
+    this.showToast(`Собрано со всех бизнесов: +${total.toLocaleString('ru-RU')} ₽`, 'good');
+    this.persistAndNotify();
+    return { ok: true, collected: total };
+  }
+
+  public teleportToBusiness(businessId: string): { ok: boolean; error?: string } {
+    const spec = getBusinessById(businessId);
+    if (!spec) return { ok: false, error: 'Бизнес не найден' };
+    if (!isBusinessOwned(businessId, this.save.economy.ownedBusinesses)) {
+      const msg = 'Сначала купите этот бизнес';
+      this.showToast(msg, 'info');
+      return { ok: false, error: msg };
+    }
+    if (!this.corridorWorld || this.world !== this.corridorWorld) {
+      const msg = 'Переезд к бизнесу доступен на карте Россия';
+      this.showToast(msg, 'info');
+      return { ok: false, error: msg };
+    }
+    const pos = getBusinessSpawnCoords(spec);
+    if (!pos) {
+      const msg = 'Точка спавна бизнеса не найдена';
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    this.teleportToCoords(pos.x, pos.z);
+    this.showToast(`Перемещение к точке: ${spec.name}`, 'good');
+    this.emitHud();
+    return { ok: true };
+  }
+
+  public hireEmployee(
+    role: EmployeeRole,
+    name: string
+  ): { ok: boolean; error?: string } {
+    const roleSpec = EMPLOYEE_ROLES[role];
+    const eco = this.save.economy;
+    if (!roleSpec) return { ok: false, error: 'Неизвестная роль' };
+    if (eco.employees.length >= MAX_COMPANY_EMPLOYEES) {
+      const msg = `Достигнут лимит штата (${MAX_COMPANY_EMPLOYEES})`;
+      this.showToast(msg, 'warn');
+      return { ok: false, error: msg };
+    }
+    if (eco.moneyRub < roleSpec.hireCostRub) {
+      const msg = `Недостаточно средств: нужно ${roleSpec.hireCostRub.toLocaleString('ru-RU')} ₽`;
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    const now = Date.now();
+    const safeName = name.trim().slice(0, 32) || roleSpec.label;
+    eco.moneyRub -= roleSpec.hireCostRub;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + roleSpec.hireCostRub);
+    eco.employees = [
+      ...eco.employees,
+      {
+        id: `emp_${now}_${Math.floor(Math.random() * 10_000)}`,
+        name: safeName,
+        role,
+        businessId: null,
+        wagePerHour: roleSpec.wagePerHour,
+        hiredAt: now,
+      },
+    ];
+    this.audio.playClick(true);
+    this.showToast(
+      `Нанят сотрудник: ${safeName} (${roleSpec.label}, −${roleSpec.hireCostRub.toLocaleString('ru-RU')} ₽)`,
+      'good'
+    );
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
+  public assignEmployee(
+    employeeId: string,
+    businessId: string | null
+  ): { ok: boolean; error?: string } {
+    const eco = this.save.economy;
+    const emp = eco.employees.find((e) => e.id === employeeId);
+    if (!emp) return { ok: false, error: 'Сотрудник не найден' };
+    if (emp.businessId === businessId) return { ok: true };
+
+    if (businessId !== null) {
+      const spec = getBusinessById(businessId);
+      if (!spec || !isBusinessOwned(businessId, eco.ownedBusinesses)) {
+        return { ok: false, error: 'Бизнес не в собственности' };
+      }
+      const occupied = eco.employees.filter(
+        (e) => e.businessId === businessId && e.id !== employeeId
+      ).length;
+      if (occupied >= spec.maxStaff) {
+        const msg = `В «${spec.name}» нет свободных мест`;
+        this.showToast(msg, 'warn');
+        return { ok: false, error: msg };
+      }
+    }
+
+    const now = Date.now();
+    if (emp.businessId) this.settleBusinessProfit(emp.businessId, now);
+    if (businessId) this.settleBusinessProfit(businessId, now);
+
+    emp.businessId = businessId;
+    this.syncBusinessStaffCounts();
+    this.audio.playClick(true);
+    const targetName = businessId ? getBusinessById(businessId)?.name ?? 'бизнес' : 'резерв';
+    this.showToast(`${emp.name}: назначен на «${targetName}»`, 'info');
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
+  public fireEmployee(employeeId: string): { ok: boolean; error?: string } {
+    const eco = this.save.economy;
+    const emp = eco.employees.find((e) => e.id === employeeId);
+    if (!emp) return { ok: false, error: 'Сотрудник не найден' };
+    if (emp.businessId) {
+      this.settleBusinessProfit(emp.businessId, Date.now());
+    }
+    eco.employees = eco.employees.filter((e) => e.id !== employeeId);
+    this.syncBusinessStaffCounts();
+    this.audio.playClick(true);
+    this.showToast(`Уволен: ${emp.name}`, 'info');
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
   public buyUpgrade(id: UpgradeId): void {
+    if (this.save.activeVehicle === 'bicycle') {
+      this.showToast('Обвес и оснащение доступны только для автомобилей', 'info');
+      return;
+    }
     const owned = this.save.vehicles[this.save.activeVehicle];
     if (owned.upgrades[id]) return;
     const info = UPGRADE_CATALOG.find((u) => u.id === id);
     if (!info) return;
+    const eco = this.save.economy;
+    if (eco.moneyRub < info.price) {
+      this.showToast(
+        `Недостаточно средств: нужно ${info.price.toLocaleString('ru-RU')} ₽`,
+        'bad'
+      );
+      return;
+    }
+    eco.moneyRub -= info.price;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + info.price);
     owned.upgrades[id] = true;
     if (id === 'chains') {
       this.physics.chainsEquipped = true;
@@ -2442,7 +3110,10 @@ export class TaigaGameEngine {
     this.physics.loadVehicle(this.save.activeVehicle, owned, true);
     this.rebuildCarRig();
     this.audio.playDeliverySuccess();
-    this.showToast(`Установлено бесплатно: ${info.name}`, 'good');
+    this.showToast(
+      `Установлено: ${info.name} (−${info.price.toLocaleString('ru-RU')} ₽)`,
+      'good'
+    );
     this.persistAndNotify();
     this.syncMpProfile();
   }
@@ -2464,6 +3135,219 @@ export class TaigaGameEngine {
     this.showToast('Настройки сброшены в сток', 'info');
     this.persistAndNotify();
     this.syncMpProfile();
+  }
+
+  // --- Коллекционный рынок редких деталей (шаг 25) ---
+  public getRareMarketRefreshNonce(): number {
+    return this.marketRefreshNonce;
+  }
+
+  public buyRarePart(partId: string): boolean {
+    if (this.save.activeVehicle === 'bicycle') {
+      this.showToast('Коллекционные детали доступны только для автомобилей', 'info');
+      return false;
+    }
+    const part = getRarePartById(partId);
+    if (!part) {
+      this.showToast('Деталь не найдена в каталоге', 'bad');
+      return false;
+    }
+    const owned = this.save.vehicles[this.save.activeVehicle];
+    if (owned.rareParts.includes(part.id)) {
+      this.showToast('Эта деталь уже установлена на машине', 'info');
+      return false;
+    }
+    const level = calcVehicleLevel(owned.xp).level;
+    if (level < part.minLevel) {
+      this.showToast(`Требуется уровень машины ${part.minLevel} (сейчас ${level})`, 'warn');
+      return false;
+    }
+    // В одной категории одновременно стоит только одна редкая деталь.
+    const conflictId = owned.rareParts.find((id) => getRarePartById(id)?.category === part.category);
+    if (conflictId) {
+      const catLabel = RARE_PART_CATEGORY_LABELS[part.category];
+      this.showToast(`Слот «${catLabel}» занят — сначала продайте текущую деталь`, 'warn');
+      return false;
+    }
+    const eco = this.save.economy;
+    if (eco.moneyRub < part.priceRub) {
+      this.showToast(`Недостаточно средств: нужно ${part.priceRub.toLocaleString('ru-RU')} ₽`, 'bad');
+      return false;
+    }
+    eco.moneyRub -= part.priceRub;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + part.priceRub);
+    owned.rareParts = [...owned.rareParts, part.id];
+    this.physics.refreshPerformanceBonuses();
+    this.audio.playDeliverySuccess();
+    this.showToast(`Установлено: ${part.name} (−${part.priceRub.toLocaleString('ru-RU')} ₽)`, 'good');
+    this.persistAndNotify();
+    return true;
+  }
+
+  public sellRarePart(partId: string): boolean {
+    const owned = this.save.vehicles[this.save.activeVehicle];
+    if (!owned.rareParts.includes(partId)) return false;
+    const part = getRarePartById(partId);
+    owned.rareParts = owned.rareParts.filter((id) => id !== partId);
+    if (part) {
+      const refund = calcRarePartSellPriceRub(part);
+      this.save.economy.moneyRub = Math.min(MAX_SAFE_MONEY_RUB, this.save.economy.moneyRub + refund);
+      this.showToast(`Продано: ${part.name} (+${refund.toLocaleString('ru-RU')} ₽)`, 'info');
+    } else {
+      this.showToast('Неизвестная деталь снята', 'info');
+    }
+    this.physics.refreshPerformanceBonuses();
+    this.audio.playClick(true);
+    this.persistAndNotify();
+    return true;
+  }
+
+  public refreshRareMarket(): boolean {
+    const eco = this.save.economy;
+    if (eco.moneyRub < MARKET_REFRESH_COST_RUB) {
+      this.showToast(
+        `Нужно ${MARKET_REFRESH_COST_RUB.toLocaleString('ru-RU')} ₽ для обновления завоза`,
+        'bad'
+      );
+      return false;
+    }
+    eco.moneyRub -= MARKET_REFRESH_COST_RUB;
+    eco.totalSpentRub = Math.min(
+      MAX_SAFE_MONEY_RUB * 10,
+      eco.totalSpentRub + MARKET_REFRESH_COST_RUB
+    );
+    this.marketRefreshNonce += 1;
+    this.audio.playClick(true);
+    this.showToast(`Новый завоз на рынке (−${MARKET_REFRESH_COST_RUB.toLocaleString('ru-RU')} ₽)`, 'info');
+    this.persistAndNotify();
+    return true;
+  }
+
+  // --- Б/у рынок техники (шаг 26) ---
+  public getUsedMarketRefreshNonce(): number {
+    return this.usedMarketRefreshNonce;
+  }
+
+  public buyUsedVehicle(listingId: string): boolean {
+    const slot = getUsedMarketRotationSlot();
+    // Небольшой запас в 1 прошлый слот на случай клика прямо в момент смены таймера.
+    const candidates = [
+      ...getUsedVehicleListings(slot, this.usedMarketRefreshNonce),
+      ...getUsedVehicleListings(slot - 1, this.usedMarketRefreshNonce),
+    ];
+    const listing = candidates.find((l) => l.listingId === listingId);
+    if (!listing) {
+      this.showToast('Лот уже ушёл с рынка — обновите список', 'warn');
+      return false;
+    }
+    const vState = this.save.vehicles[listing.vehicleId];
+    if (vState.owned) {
+      this.showToast(`${VEHICLE_SPECS[listing.vehicleId].name} уже есть в вашем гараже`, 'info');
+      return false;
+    }
+    const eco = this.save.economy;
+    if (eco.moneyRub < listing.priceRub) {
+      this.showToast(
+        `Недостаточно средств: нужно ${listing.priceRub.toLocaleString('ru-RU')} ₽`,
+        'bad'
+      );
+      return false;
+    }
+    eco.moneyRub -= listing.priceRub;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + listing.priceRub);
+
+    vState.owned = true;
+    vState.color = listing.color;
+    vState.odometerKm = listing.odometerKm;
+    vState.wear = { ...listing.wear };
+    for (const upId of listing.bonusUpgrades) {
+      vState.upgrades[upId] = true;
+    }
+    const fuelCap =
+      VEHICLE_SPECS[listing.vehicleId].fuelCapacityL * (vState.upgrades.extra_tank ? 1.35 : 1.0);
+    vState.fuelL = Math.round(fuelCap * listing.fuelPct * 10) / 10;
+
+    this.save.activeVehicle = listing.vehicleId;
+    this.physics.loadVehicle(listing.vehicleId, vState, true);
+    this.rebuildCarRig();
+    this.audio.playDeliverySuccess();
+    this.showToast(
+      `Куплено с рук: ${VEHICLE_SPECS[listing.vehicleId].name} (−${listing.priceRub.toLocaleString('ru-RU')} ₽)`,
+      'good'
+    );
+    this.persistAndNotify();
+    this.syncMpProfile();
+    return true;
+  }
+
+  public sellVehicle(id: VehicleId): boolean {
+    if (id === 'bicycle') {
+      this.showToast('Подарочный велосипед нельзя продать', 'info');
+      return false;
+    }
+    const vState = this.save.vehicles[id];
+    if (!vState.owned) return false;
+    const ownedMotorized = VEHICLE_ORDER.filter(
+      (vid) => vid !== 'bicycle' && this.save.vehicles[vid].owned
+    );
+    if (ownedMotorized.length <= 1) {
+      this.showToast('Нельзя продать последний автомобиль в гараже', 'warn');
+      return false;
+    }
+    const sellPrice = calcVehicleSellPriceRub(id, vState);
+    this.save.economy.moneyRub = Math.min(MAX_SAFE_MONEY_RUB, this.save.economy.moneyRub + sellPrice);
+
+    vState.owned = false;
+    vState.xp = 0;
+    vState.odometerKm = 0;
+    vState.wear = { engine: 1, suspension: 1, brakes: 1, tires: 1 };
+    vState.rareParts = [];
+    vState.livery = 'stock';
+    for (const k of Object.keys(vState.upgrades) as UpgradeId[]) {
+      vState.upgrades[k] = false;
+    }
+    vState.fuelL = VEHICLE_SPECS[id].fuelCapacityL;
+
+    if (this.save.activeVehicle === id) {
+      const nextId = ownedMotorized.find((vid) => vid !== id) ?? 'bicycle';
+      this.save.activeVehicle = nextId;
+      this.physics.loadVehicle(nextId, this.save.vehicles[nextId], true);
+      if (nextId === 'bicycle') this.syncBikeFromPhysics();
+      this.rebuildCarRig();
+    }
+
+    this.audio.playClick(true);
+    this.showToast(
+      `Продано: ${VEHICLE_SPECS[id].name} (+${sellPrice.toLocaleString('ru-RU')} ₽)`,
+      'good'
+    );
+    this.persistAndNotify();
+    this.syncMpProfile();
+    return true;
+  }
+
+  public refreshUsedMarket(): boolean {
+    const eco = this.save.economy;
+    if (eco.moneyRub < USED_MARKET_REFRESH_COST_RUB) {
+      this.showToast(
+        `Нужно ${USED_MARKET_REFRESH_COST_RUB.toLocaleString('ru-RU')} ₽ для обновления б/у рынка`,
+        'bad'
+      );
+      return false;
+    }
+    eco.moneyRub -= USED_MARKET_REFRESH_COST_RUB;
+    eco.totalSpentRub = Math.min(
+      MAX_SAFE_MONEY_RUB * 10,
+      eco.totalSpentRub + USED_MARKET_REFRESH_COST_RUB
+    );
+    this.usedMarketRefreshNonce += 1;
+    this.audio.playClick(true);
+    this.showToast(
+      `Обновлены объявления б/у рынка (−${USED_MARKET_REFRESH_COST_RUB.toLocaleString('ru-RU')} ₽)`,
+      'info'
+    );
+    this.persistAndNotify();
+    return true;
   }
 
   // --- Мультиплеер (Express + WebSocket, порт 3000) ---

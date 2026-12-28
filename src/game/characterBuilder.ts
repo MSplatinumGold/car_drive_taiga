@@ -5,7 +5,7 @@ export type CharacterPose = 'seated' | 'standing';
 
 export type CharacterVisualAppearance = Pick<
   CharacterAppearance,
-  'jacketColor' | 'pantsColor' | 'hatKind'
+  'jacketColor' | 'pantsColor' | 'bootsColor' | 'hatKind' | 'accessoryKind'
 >;
 
 export interface DriverSeatTransform {
@@ -74,6 +74,23 @@ export function getDriverSeatLocalPos(
       armSpreadX: 0.24,
     };
   }
+  const customSeats: Partial<Record<VehicleId, DriverSeatTransform>> = {
+    sobol4x4: { x: 0.44, y: 0.68, z: 0.92, armReachZ: 0.36, armSpreadX: 0.16 },
+    gazelle_next: { x: 0.46, y: 0.72, z: 1.24, armReachZ: 0.36, armSpreadX: 0.16 },
+    transit: { x: 0.46, y: 0.7, z: 1.22, armReachZ: 0.36, armSpreadX: 0.16 },
+    sprinter: { x: 0.46, y: 0.76, z: 1.38, armReachZ: 0.36, armSpreadX: 0.16 },
+    gaz66: { x: 0.6, y: 0.96, z: 1.78, armReachZ: 0.38, armSpreadX: 0.18 },
+    zil130: { x: 0.58, y: 0.88, z: 0.88, armReachZ: 0.38, armSpreadX: 0.18 },
+    gazon_next: { x: 0.56, y: 0.9, z: 1.12, armReachZ: 0.38, armSpreadX: 0.18 },
+    maz5440: { x: 0.64, y: 1.36, z: 1.88, armReachZ: 0.38, armSpreadX: 0.19 },
+    kamaz5490: { x: 0.64, y: 1.42, z: 1.9, armReachZ: 0.38, armSpreadX: 0.19 },
+    volvo_fh: { x: 0.65, y: 1.46, z: 1.92, armReachZ: 0.38, armSpreadX: 0.19 },
+    scania_r: { x: 0.65, y: 1.44, z: 1.9, armReachZ: 0.38, armSpreadX: 0.19 },
+    kraz255b: { x: 0.66, y: 1.04, z: 0.98, armReachZ: 0.38, armSpreadX: 0.19 },
+    maz537: { x: 0.82, y: 1.12, z: 2.86, armReachZ: 0.38, armSpreadX: 0.19 },
+  };
+  const custom = customSeats[vehicleId];
+  if (custom) return custom;
   const isKamaz = vehicleId === 'kamaz4310';
   const isUral = vehicleId === 'ural4320';
   const isBuhanka = vehicleId === 'buhanka';
@@ -149,6 +166,11 @@ export function buildCharacterRig(
   const hatMainMat = track(makeCharMat(tier, appearance.jacketColor, 0.9, 0.0));
   const hatDarkMat = track(makeCharMat(tier, 0x242830, 0.88, 0.02));
   const furMat = track(makeCharMat(tier, 0x8e867c, 0.96, 0.0));
+  const scarfMat = track(makeCharMat(tier, 0x991b1b, 0.94, 0.0));
+  const glassesFrameMat = track(makeCharMat(tier, 0x111827, 0.35, 0.55));
+  const glassesLensMat = track(makeCharMat(tier, 0x0b0f17, 0.14, 0.35));
+  const backpackMat = track(makeCharMat(tier, 0xb45309, 0.85, 0.05));
+  const backpackStrapMat = track(makeCharMat(tier, 0x26292f, 0.78, 0.1));
 
   const addMesh = (
     parent: THREE.Object3D,
@@ -300,9 +322,39 @@ export function buildCharacterRig(
   addMesh(ushankaGroup, new THREE.BoxGeometry(0.044, 0.165, 0.135), furMat, -0.106, 0.168, 0.0);
   addMesh(ushankaGroup, new THREE.BoxGeometry(0.198, 0.11, 0.046), furMat, 0, 0.185, -0.092);
 
+  // Аксессуар 1: тёплый шарф вокруг шеи со свободным концом на груди
+  const scarfGroup = new THREE.Group();
+  torsoGroup.add(scarfGroup);
+  addMesh(scarfGroup, new THREE.BoxGeometry(0.23, 0.072, 0.215), scarfMat, 0, 0.41, 0.005);
+  addMesh(scarfGroup, new THREE.BoxGeometry(0.072, 0.175, 0.022), scarfMat, 0.045, 0.305, 0.118);
+
+  // Аксессуар 2: водительские очки-авиаторы (вынесены на +0.012 м перед глазами, без Z-fighting)
+  const sunglassesGroup = new THREE.Group();
+  headGroup.add(sunglassesGroup);
+  addMesh(sunglassesGroup, new THREE.BoxGeometry(0.056, 0.036, 0.014), glassesLensMat, 0.042, 0.148, 0.116);
+  addMesh(sunglassesGroup, new THREE.BoxGeometry(0.056, 0.036, 0.014), glassesLensMat, -0.042, 0.148, 0.116);
+  addMesh(sunglassesGroup, new THREE.BoxGeometry(0.176, 0.01, 0.016), glassesFrameMat, 0, 0.162, 0.116);
+  addMesh(sunglassesGroup, new THREE.BoxGeometry(0.036, 0.01, 0.014), glassesFrameMat, 0, 0.15, 0.116);
+  addMesh(sunglassesGroup, new THREE.BoxGeometry(0.01, 0.01, 0.115), glassesFrameMat, 0.09, 0.16, 0.06);
+  addMesh(sunglassesGroup, new THREE.BoxGeometry(0.01, 0.01, 0.115), glassesFrameMat, -0.09, 0.16, 0.06);
+
+  // Аксессуар 3: компактный терморюкзак курьера (в сидячей позе чуть тоньше под спинку сиденья)
+  const backpackGroup = new THREE.Group();
+  torsoGroup.add(backpackGroup);
+  const packD = isSeated ? 0.09 : 0.15;
+  const packZ = isSeated ? -0.155 : -0.185;
+  addMesh(backpackGroup, new THREE.BoxGeometry(0.28, 0.34, packD), backpackMat, 0, 0.23, packZ);
+  addMesh(backpackGroup, new THREE.BoxGeometry(0.285, 0.05, packD + 0.006), backpackStrapMat, 0, 0.37, packZ);
+  // Лямки на плечах
+  for (const sx of [-0.115, 0.115]) {
+    addMesh(backpackGroup, new THREE.BoxGeometry(0.038, 0.28, 0.018), backpackStrapMat, sx, 0.26, 0.118);
+    addMesh(backpackGroup, new THREE.BoxGeometry(0.038, 0.02, 0.24), backpackStrapMat, sx, 0.398, 0);
+  }
+
   const applyAppearance = (next: CharacterVisualAppearance): void => {
     jacketMat.color.set(next.jacketColor);
     pantsMat.color.set(next.pantsColor);
+    bootsMat.color.set(next.bootsColor ?? '#181b20');
     // Бини тонируется чуть темнее куртки для цельного силуэта
     hatMainMat.color.set(next.jacketColor).multiplyScalar(0.82);
 
@@ -311,6 +363,11 @@ export function buildCharacterRig(
     capGroup.visible = hat === 'cap';
     beanieGroup.visible = hat === 'beanie';
     ushankaGroup.visible = hat === 'ushanka';
+
+    const acc = next.accessoryKind ?? 'none';
+    scarfGroup.visible = acc === 'scarf';
+    sunglassesGroup.visible = acc === 'sunglasses';
+    backpackGroup.visible = acc === 'backpack';
   };
 
   applyAppearance(appearance);

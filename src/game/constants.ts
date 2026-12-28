@@ -19,7 +19,8 @@ import type {
   WorldLocation,
 } from './types';
 import { DEFAULT_WORLD_MODE } from './worldSchema';
-export { PLANNED_VEHICLE_ROSTER, VEHICLE_CATALOG } from './vehicleCatalog';
+import { isSemiTractorId } from './vehicleCatalog';
+export { isSemiTractorId, PLANNED_VEHICLE_ROSTER, VEHICLE_CATALOG } from './vehicleCatalog';
 
 export const GRAPHICS_PRESETS: Record<
   Exclude<GraphicsPresetId, 'custom'>,
@@ -161,11 +162,33 @@ export const VEHICLE_ORDER: VehicleId[] = [
   'zhiguli',
   'vaz2109',
   'vaz2104',
+  'vaz2110',
+  'gaz3110',
+  'granta',
+  'vesta_sw',
+  'corolla',
+  'mark2',
   'niva',
+  'niva_travel',
   'uaz469',
+  'patriot',
+  'pickup',
   'buhanka',
   'ural4320',
   'kamaz4310',
+  'sobol4x4',
+  'gazelle_next',
+  'transit',
+  'sprinter',
+  'gaz66',
+  'zil130',
+  'gazon_next',
+  'maz5440',
+  'kamaz5490',
+  'volvo_fh',
+  'scania_r',
+  'kraz255b',
+  'maz537',
 ];
 
 // Флаг беты: в обычном гараже показываются велосипед и Жигули 2105;
@@ -473,6 +496,388 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     aeroDragCoeff: 0.5,
     hitchOffsetZ: -2.18,
   },
+  vaz2110: {
+    id: 'vaz2110',
+    name: 'ВАЗ-2110 «Десятка»',
+    subtitle: '1.5 л · Седан · Передний привод',
+    massKg: 1040,
+    wheelBase: 2.49,
+    trackWidth: 1.5,
+    wheelRadius: 0.305,
+    wheelWidth: 0.185,
+    suspensionRest: 0.43,
+    suspensionTravel: 0.19,
+    springStiffness: 22200,
+    compressionDamping: 3500,
+    reboundDamping: 5300,
+    antiRollStiffness: 7400,
+    cgHeight: 0.53,
+    isAwd: false,
+    isFwd: true,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.59,
+    // Реальные ТТХ ВАЗ-2110 1.5 л: ~118 Н·м, ~78 л.с., 5-ст. КПП
+    peakTorqueNm: 118,
+    idleRpm: 840,
+    redlineRpm: 6000,
+    gearRatios: [-3.53, 3.636, 1.95, 1.357, 0.941, 0.784],
+    finalDrive: 3.7,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 43,
+    baseGrip: 1.03,
+    bellyClearance: 0.165,
+    roofRackY: 1.3,
+    bodyLength: 4.27,
+    bodyWidth: 1.68,
+    bodyHeight: 1.32,
+    maxCargoSlots: 5,
+    isDiesel: false,
+    steeringResponse: 1.1,
+    brakeForceN: 12400,
+    frontBrakeBias: 0.68,
+    aeroDragCoeff: 0.36,
+    hitchOffsetZ: -2.26,
+  },
+  gaz3110: {
+    id: 'gaz3110',
+    name: 'ГАЗ-3110 «Волга»',
+    subtitle: '2.3 л ЗМЗ-406 · Седан · Задний привод',
+    massKg: 1420,
+    wheelBase: 2.8,
+    trackWidth: 1.56,
+    wheelRadius: 0.335,
+    wheelWidth: 0.205,
+    suspensionRest: 0.48,
+    suspensionTravel: 0.22,
+    springStiffness: 29200,
+    compressionDamping: 4100,
+    reboundDamping: 6200,
+    antiRollStiffness: 8800,
+    cgHeight: 0.57,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.58,
+    // Реальные ТТХ ЗМЗ-4062.10: ~188 Н·м, ~131 л.с., 5-ст. КПП
+    peakTorqueNm: 188,
+    idleRpm: 820,
+    redlineRpm: 5800,
+    gearRatios: [-3.73, 3.618, 2.188, 1.304, 1.0, 0.794],
+    finalDrive: 3.9,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 55,
+    baseGrip: 1.04,
+    bellyClearance: 0.16,
+    roofRackY: 1.34,
+    bodyLength: 4.87,
+    bodyWidth: 1.8,
+    bodyHeight: 1.34,
+    maxCargoSlots: 6,
+    isDiesel: false,
+    steeringResponse: 0.94,
+    brakeForceN: 16200,
+    frontBrakeBias: 0.65,
+    aeroDragCoeff: 0.46,
+    hitchOffsetZ: -2.56,
+  },
+  granta: {
+    id: 'granta',
+    name: 'Lada Granta',
+    subtitle: '1.6 л · Седан · Передний привод',
+    massKg: 1075,
+    wheelBase: 2.48,
+    trackWidth: 1.51,
+    wheelRadius: 0.31,
+    wheelWidth: 0.19,
+    suspensionRest: 0.44,
+    suspensionTravel: 0.2,
+    springStiffness: 23000,
+    compressionDamping: 3600,
+    reboundDamping: 5500,
+    antiRollStiffness: 7800,
+    cgHeight: 0.55,
+    isAwd: false,
+    isFwd: true,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.6,
+    // Реальные ТТХ ВАЗ-11182 1.6 л: ~140 Н·м, ~90 л.с., 5-ст. КПП
+    peakTorqueNm: 140,
+    idleRpm: 820,
+    redlineRpm: 6000,
+    gearRatios: [-3.53, 3.636, 1.95, 1.357, 0.941, 0.784],
+    finalDrive: 3.7,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 50,
+    baseGrip: 1.05,
+    bellyClearance: 0.165,
+    roofRackY: 1.34,
+    bodyLength: 4.27,
+    bodyWidth: 1.7,
+    bodyHeight: 1.36,
+    maxCargoSlots: 5,
+    isDiesel: false,
+    steeringResponse: 1.12,
+    brakeForceN: 13200,
+    frontBrakeBias: 0.68,
+    aeroDragCoeff: 0.35,
+    hitchOffsetZ: -2.26,
+  },
+  vesta_sw: {
+    id: 'vesta_sw',
+    name: 'Lada Vesta SW',
+    subtitle: '1.6 л · Универсал · Передний привод',
+    massKg: 1280,
+    wheelBase: 2.64,
+    trackWidth: 1.56,
+    wheelRadius: 0.325,
+    wheelWidth: 0.2,
+    suspensionRest: 0.47,
+    suspensionTravel: 0.21,
+    springStiffness: 27400,
+    compressionDamping: 4000,
+    reboundDamping: 6100,
+    antiRollStiffness: 9200,
+    cgHeight: 0.58,
+    isAwd: false,
+    isFwd: true,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.6,
+    // Реальные ТТХ ВАЗ-21129 1.6 л: ~148 Н·м, ~106 л.с., 5-ст. КПП
+    peakTorqueNm: 148,
+    idleRpm: 800,
+    redlineRpm: 6200,
+    gearRatios: [-3.53, 3.636, 1.95, 1.357, 0.941, 0.784],
+    finalDrive: 3.86,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 55,
+    baseGrip: 1.06,
+    bellyClearance: 0.178,
+    roofRackY: 1.4,
+    bodyLength: 4.41,
+    bodyWidth: 1.76,
+    bodyHeight: 1.4,
+    maxCargoSlots: 6,
+    isDiesel: false,
+    steeringResponse: 1.15,
+    brakeForceN: 15800,
+    frontBrakeBias: 0.67,
+    aeroDragCoeff: 0.37,
+    hitchOffsetZ: -2.34,
+  },
+  corolla: {
+    id: 'corolla',
+    name: 'Toyota Corolla',
+    subtitle: '1.6 л · Импорт-седан · Передний привод',
+    massKg: 1215,
+    wheelBase: 2.6,
+    trackWidth: 1.54,
+    wheelRadius: 0.315,
+    wheelWidth: 0.2,
+    suspensionRest: 0.45,
+    suspensionTravel: 0.2,
+    springStiffness: 25800,
+    compressionDamping: 3900,
+    reboundDamping: 5900,
+    antiRollStiffness: 9000,
+    cgHeight: 0.54,
+    isAwd: false,
+    isFwd: true,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.61,
+    // Реальные ТТХ 1ZR-FE 1.6 л: ~154 Н·м, ~122 л.с., 5-ст. КПП
+    peakTorqueNm: 154,
+    idleRpm: 750,
+    redlineRpm: 6400,
+    gearRatios: [-3.545, 3.538, 1.913, 1.31, 1.027, 0.85],
+    finalDrive: 3.94,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 50,
+    baseGrip: 1.08,
+    bellyClearance: 0.155,
+    roofRackY: 1.32,
+    bodyLength: 4.4,
+    bodyWidth: 1.75,
+    bodyHeight: 1.34,
+    maxCargoSlots: 5,
+    isDiesel: false,
+    steeringResponse: 1.18,
+    brakeForceN: 15600,
+    frontBrakeBias: 0.68,
+    aeroDragCoeff: 0.31,
+    hitchOffsetZ: -2.32,
+  },
+  mark2: {
+    id: 'mark2',
+    name: 'Toyota Mark II (X90)',
+    subtitle: '2.5 л 1JZ · Классический RWD-седан',
+    massKg: 1410,
+    wheelBase: 2.73,
+    trackWidth: 1.53,
+    wheelRadius: 0.325,
+    wheelWidth: 0.22,
+    suspensionRest: 0.44,
+    suspensionTravel: 0.2,
+    springStiffness: 29200,
+    compressionDamping: 4200,
+    reboundDamping: 6400,
+    antiRollStiffness: 10800,
+    cgHeight: 0.51,
+    isAwd: false,
+    isFwd: false,
+    hasLowRange: false,
+    hasDiffLock: true,
+    maxSteerAngle: 0.68,
+    // 1JZ-GE 2.5 л: ~235 Н·м, ~180 л.с., 5-ст. RWD
+    peakTorqueNm: 235,
+    idleRpm: 720,
+    redlineRpm: 6800,
+    gearRatios: [-3.4, 3.285, 1.894, 1.275, 1.0, 0.783],
+    finalDrive: 3.9,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 70,
+    baseGrip: 1.09,
+    bellyClearance: 0.145,
+    roofRackY: 1.3,
+    bodyLength: 4.75,
+    bodyWidth: 1.76,
+    bodyHeight: 1.32,
+    maxCargoSlots: 5,
+    isDiesel: false,
+    steeringResponse: 1.25,
+    brakeForceN: 18500,
+    frontBrakeBias: 0.66,
+    aeroDragCoeff: 0.3,
+    hitchOffsetZ: -2.52,
+  },
+  niva_travel: {
+    id: 'niva_travel',
+    name: 'Lada Niva Travel',
+    subtitle: '1.7 л · Современный 4×4 кроссовер',
+    massKg: 1485,
+    wheelBase: 2.45,
+    trackWidth: 1.56,
+    wheelRadius: 0.365,
+    wheelWidth: 0.225,
+    suspensionRest: 0.54,
+    suspensionTravel: 0.26,
+    springStiffness: 31500,
+    compressionDamping: 4200,
+    reboundDamping: 6200,
+    antiRollStiffness: 9800,
+    cgHeight: 0.69,
+    isAwd: true,
+    hasLowRange: true,
+    hasDiffLock: true,
+    maxSteerAngle: 0.59,
+    peakTorqueNm: 128,
+    idleRpm: 850,
+    redlineRpm: 5800,
+    gearRatios: [-3.53, 3.67, 2.1, 1.36, 1.0, 0.82],
+    finalDrive: 3.9,
+    lowRangeRatio: 2.135,
+    fuelCapacityL: 58,
+    baseGrip: 1.06,
+    bellyClearance: 0.22,
+    roofRackY: 1.54,
+    bodyLength: 4.1,
+    bodyWidth: 1.8,
+    bodyHeight: 1.62,
+    maxCargoSlots: 6,
+    isDiesel: false,
+    steeringResponse: 1.06,
+    brakeForceN: 15800,
+    frontBrakeBias: 0.64,
+    aeroDragCoeff: 0.44,
+    hitchOffsetZ: -2.22,
+  },
+  patriot: {
+    id: 'patriot',
+    name: 'УАЗ Патриот',
+    subtitle: '2.7 л · Экспедиционный 4×4',
+    massKg: 2125,
+    wheelBase: 2.76,
+    trackWidth: 1.66,
+    wheelRadius: 0.405,
+    wheelWidth: 0.245,
+    suspensionRest: 0.6,
+    suspensionTravel: 0.29,
+    springStiffness: 42000,
+    compressionDamping: 5200,
+    reboundDamping: 7800,
+    antiRollStiffness: 12500,
+    cgHeight: 0.8,
+    isAwd: true,
+    hasLowRange: true,
+    hasDiffLock: true,
+    maxSteerAngle: 0.56,
+    // ЗМЗ-409 Pro 2.7 л: ~217 Н·м, ~150 л.с., 5-ст. AWD
+    peakTorqueNm: 217,
+    idleRpm: 820,
+    redlineRpm: 5600,
+    gearRatios: [-3.9, 3.78, 2.24, 1.38, 1.0, 0.81],
+    finalDrive: 4.11,
+    lowRangeRatio: 2.542,
+    fuelCapacityL: 68,
+    baseGrip: 1.04,
+    bellyClearance: 0.23,
+    roofRackY: 1.78,
+    bodyLength: 4.78,
+    bodyWidth: 1.9,
+    bodyHeight: 1.9,
+    maxCargoSlots: 8,
+    isDiesel: false,
+    steeringResponse: 0.94,
+    brakeForceN: 21000,
+    frontBrakeBias: 0.65,
+    aeroDragCoeff: 0.49,
+    hitchOffsetZ: -2.56,
+  },
+  pickup: {
+    id: 'pickup',
+    name: 'Toyota Hilux / Пикап',
+    subtitle: '2.8 л дизель · 4×4 с открытым кузовом',
+    massKg: 2160,
+    wheelBase: 3.08,
+    trackWidth: 1.68,
+    wheelRadius: 0.405,
+    wheelWidth: 0.255,
+    suspensionRest: 0.6,
+    suspensionTravel: 0.29,
+    springStiffness: 43500,
+    compressionDamping: 5300,
+    reboundDamping: 8000,
+    antiRollStiffness: 12800,
+    cgHeight: 0.77,
+    isAwd: true,
+    hasLowRange: true,
+    hasDiffLock: true,
+    maxSteerAngle: 0.55,
+    // Турбодизель 2.8 л: ~420 Н·м (игровой баланс под массу 2.16 т + открытый кузов 980 кг)
+    peakTorqueNm: 380,
+    idleRpm: 720,
+    redlineRpm: 4400,
+    gearRatios: [-4.0, 3.85, 2.22, 1.4, 1.0, 0.82],
+    finalDrive: 3.91,
+    lowRangeRatio: 2.566,
+    fuelCapacityL: 80,
+    baseGrip: 1.07,
+    bellyClearance: 0.235,
+    roofRackY: 1.72,
+    bodyLength: 5.26,
+    bodyWidth: 1.86,
+    bodyHeight: 1.82,
+    maxCargoSlots: 10,
+    isDiesel: true,
+    steeringResponse: 0.96,
+    brakeForceN: 23500,
+    frontBrakeBias: 0.66,
+    aeroDragCoeff: 0.46,
+    hitchOffsetZ: -2.76,
+  },
   uaz469: {
     id: 'uaz469',
     name: 'УАЗ-469 «Козлик»',
@@ -641,6 +1046,540 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     aeroDragCoeff: 1.72,
     hitchOffsetZ: -3.55,
   },
+  sobol4x4: {
+    id: 'sobol4x4',
+    name: 'Соболь 4×4',
+    subtitle: 'ГАЗ-2752 · Полный привод',
+    massKg: 2180,
+    wheelBase: 2.76,
+    trackWidth: 1.74,
+    wheelRadius: 0.39,
+    wheelWidth: 0.23,
+    suspensionRest: 0.48,
+    suspensionTravel: 0.22,
+    springStiffness: 42000,
+    compressionDamping: 5200,
+    reboundDamping: 7200,
+    antiRollStiffness: 11000,
+    cgHeight: 0.86,
+    isAwd: true,
+    hasLowRange: true,
+    hasDiffLock: true,
+    maxSteerAngle: 0.56,
+    peakTorqueNm: 270,
+    idleRpm: 750,
+    redlineRpm: 4500,
+    gearRatios: [-3.98, 4.05, 2.34, 1.39, 1.0, 0.85],
+    finalDrive: 4.55,
+    lowRangeRatio: 1.86,
+    fuelCapacityL: 64,
+    baseGrip: 1.08,
+    bellyClearance: 0.24,
+    roofRackY: 1.82,
+    bodyLength: 4.81,
+    bodyWidth: 2.02,
+    bodyHeight: 2.1,
+    maxCargoSlots: 8,
+    isDiesel: true,
+    steeringResponse: 0.92,
+    brakeForceN: 21500,
+    frontBrakeBias: 0.62,
+    aeroDragCoeff: 0.98,
+    hitchOffsetZ: -2.45,
+  },
+  gazelle_next: {
+    id: 'gazelle_next',
+    name: 'ГАЗель Next',
+    subtitle: 'Дизель 2.8 · Цельнометаллический фургон',
+    massKg: 2420,
+    wheelBase: 3.15,
+    trackWidth: 1.76,
+    wheelRadius: 0.38,
+    wheelWidth: 0.22,
+    suspensionRest: 0.45,
+    suspensionTravel: 0.19,
+    springStiffness: 46000,
+    compressionDamping: 5600,
+    reboundDamping: 7800,
+    antiRollStiffness: 12800,
+    cgHeight: 0.92,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.56,
+    peakTorqueNm: 330,
+    idleRpm: 750,
+    redlineRpm: 4000,
+    gearRatios: [-3.82, 4.2, 2.38, 1.41, 1.0, 0.79],
+    finalDrive: 4.3,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 80,
+    baseGrip: 1.04,
+    bellyClearance: 0.2,
+    roofRackY: 2.06,
+    bodyLength: 5.6,
+    bodyWidth: 2.06,
+    bodyHeight: 2.34,
+    maxCargoSlots: 10,
+    isDiesel: true,
+    steeringResponse: 0.88,
+    brakeForceN: 24000,
+    frontBrakeBias: 0.64,
+    aeroDragCoeff: 1.12,
+    hitchOffsetZ: -2.85,
+  },
+  transit: {
+    id: 'transit',
+    name: 'Ford Transit',
+    subtitle: '2.2 TDCi · Передний привод',
+    massKg: 2290,
+    wheelBase: 3.3,
+    trackWidth: 1.76,
+    wheelRadius: 0.38,
+    wheelWidth: 0.22,
+    suspensionRest: 0.44,
+    suspensionTravel: 0.18,
+    springStiffness: 45000,
+    compressionDamping: 5500,
+    reboundDamping: 7700,
+    antiRollStiffness: 13500,
+    cgHeight: 0.9,
+    isAwd: false,
+    isFwd: true,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.56,
+    peakTorqueNm: 350,
+    idleRpm: 750,
+    redlineRpm: 4200,
+    gearRatios: [-3.75, 4.12, 2.26, 1.4, 1.02, 0.82, 0.68],
+    finalDrive: 4.08,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 80,
+    baseGrip: 1.08,
+    bellyClearance: 0.19,
+    roofRackY: 2.08,
+    bodyLength: 5.53,
+    bodyWidth: 2.05,
+    bodyHeight: 2.36,
+    maxCargoSlots: 10,
+    isDiesel: true,
+    steeringResponse: 0.96,
+    brakeForceN: 24500,
+    frontBrakeBias: 0.66,
+    aeroDragCoeff: 1.04,
+    hitchOffsetZ: -2.8,
+  },
+  sprinter: {
+    id: 'sprinter',
+    name: 'Mercedes Sprinter',
+    subtitle: '315 CDI · Макси-фургон RWD',
+    massKg: 2450,
+    wheelBase: 3.66,
+    trackWidth: 1.76,
+    wheelRadius: 0.39,
+    wheelWidth: 0.23,
+    suspensionRest: 0.46,
+    suspensionTravel: 0.19,
+    springStiffness: 48000,
+    compressionDamping: 5900,
+    reboundDamping: 8200,
+    antiRollStiffness: 14200,
+    cgHeight: 0.96,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.55,
+    peakTorqueNm: 380,
+    idleRpm: 720,
+    redlineRpm: 4200,
+    gearRatios: [-4.01, 4.58, 2.48, 1.46, 1.0, 0.82, 0.69],
+    finalDrive: 3.92,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 93,
+    baseGrip: 1.09,
+    bellyClearance: 0.2,
+    roofRackY: 2.22,
+    bodyLength: 5.93,
+    bodyWidth: 2.04,
+    bodyHeight: 2.48,
+    maxCargoSlots: 12,
+    isDiesel: true,
+    steeringResponse: 0.92,
+    brakeForceN: 26500,
+    frontBrakeBias: 0.62,
+    aeroDragCoeff: 1.08,
+    hitchOffsetZ: -3.0,
+  },
+  gaz66: {
+    id: 'gaz66',
+    name: 'ГАЗ-66 «Шишига»',
+    subtitle: 'V8 4.25 · Легендарный 4×4',
+    massKg: 3440,
+    wheelBase: 3.3,
+    trackWidth: 1.82,
+    wheelRadius: 0.51,
+    wheelWidth: 0.31,
+    suspensionRest: 0.66,
+    suspensionTravel: 0.3,
+    springStiffness: 68000,
+    compressionDamping: 8400,
+    reboundDamping: 11800,
+    antiRollStiffness: 19000,
+    cgHeight: 0.98,
+    isAwd: true,
+    hasLowRange: true,
+    hasDiffLock: true,
+    maxSteerAngle: 0.54,
+    peakTorqueNm: 285,
+    idleRpm: 650,
+    redlineRpm: 3600,
+    gearRatios: [-6.48, 6.55, 3.09, 1.71, 1.0],
+    finalDrive: 6.83,
+    lowRangeRatio: 1.98,
+    fuelCapacityL: 210,
+    baseGrip: 1.16,
+    bellyClearance: 0.34,
+    roofRackY: 2.06,
+    bodyLength: 5.8,
+    bodyWidth: 2.32,
+    bodyHeight: 2.35,
+    maxCargoSlots: 10,
+    isDiesel: false,
+    steeringResponse: 0.78,
+    brakeForceN: 34000,
+    frontBrakeBias: 0.58,
+    aeroDragCoeff: 1.38,
+    hitchOffsetZ: -2.95,
+  },
+  zil130: {
+    id: 'zil130',
+    name: 'ЗИЛ-130',
+    subtitle: 'V8 6.0 · Классический 4×2',
+    massKg: 4300,
+    wheelBase: 3.8,
+    trackWidth: 1.88,
+    wheelRadius: 0.5,
+    wheelWidth: 0.28,
+    suspensionRest: 0.62,
+    suspensionTravel: 0.24,
+    springStiffness: 78000,
+    compressionDamping: 9600,
+    reboundDamping: 13500,
+    antiRollStiffness: 22000,
+    cgHeight: 0.98,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: false,
+    maxSteerAngle: 0.52,
+    peakTorqueNm: 402,
+    idleRpm: 600,
+    redlineRpm: 3400,
+    gearRatios: [-7.09, 7.44, 4.1, 2.29, 1.47, 1.0],
+    finalDrive: 6.32,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 170,
+    baseGrip: 1.04,
+    bellyClearance: 0.29,
+    roofRackY: 2.02,
+    bodyLength: 6.67,
+    bodyWidth: 2.48,
+    bodyHeight: 2.28,
+    maxCargoSlots: 12,
+    isDiesel: false,
+    steeringResponse: 0.72,
+    brakeForceN: 41000,
+    frontBrakeBias: 0.56,
+    aeroDragCoeff: 1.46,
+    hitchOffsetZ: -3.35,
+  },
+  gazon_next: {
+    id: 'gazon_next',
+    name: 'ГАЗон Next',
+    subtitle: 'ЯМЗ-534 дизель · Борт 4×2',
+    massKg: 4150,
+    wheelBase: 3.77,
+    trackWidth: 1.88,
+    wheelRadius: 0.46,
+    wheelWidth: 0.26,
+    suspensionRest: 0.58,
+    suspensionTravel: 0.22,
+    springStiffness: 82000,
+    compressionDamping: 10200,
+    reboundDamping: 14400,
+    antiRollStiffness: 24000,
+    cgHeight: 0.98,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: true,
+    maxSteerAngle: 0.54,
+    peakTorqueNm: 490,
+    idleRpm: 680,
+    redlineRpm: 2800,
+    gearRatios: [-5.5, 5.26, 2.86, 1.65, 1.0, 0.75],
+    finalDrive: 4.55,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 140,
+    baseGrip: 1.08,
+    bellyClearance: 0.26,
+    roofRackY: 2.12,
+    bodyLength: 6.45,
+    bodyWidth: 2.34,
+    bodyHeight: 2.38,
+    maxCargoSlots: 12,
+    isDiesel: true,
+    steeringResponse: 0.8,
+    brakeForceN: 44000,
+    frontBrakeBias: 0.58,
+    aeroDragCoeff: 1.38,
+    hitchOffsetZ: -3.25,
+  },
+  maz5440: {
+    id: 'maz5440',
+    name: 'МАЗ-5440',
+    subtitle: 'ЯМЗ-658 дизель · Тягач 4×2',
+    massKg: 7650,
+    wheelBase: 3.6,
+    trackWidth: 2.04,
+    wheelRadius: 0.54,
+    wheelWidth: 0.31,
+    suspensionRest: 0.7,
+    suspensionTravel: 0.24,
+    springStiffness: 128000,
+    compressionDamping: 15800,
+    reboundDamping: 22400,
+    antiRollStiffness: 40000,
+    cgHeight: 1.16,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: true,
+    maxSteerAngle: 0.52,
+    peakTorqueNm: 1470,
+    idleRpm: 600,
+    redlineRpm: 2200,
+    gearRatios: [-6.12, 6.28, 4.18, 2.82, 1.92, 1.34, 1.0, 0.79],
+    finalDrive: 4.18,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 500,
+    baseGrip: 1.12,
+    bellyClearance: 0.28,
+    roofRackY: 2.9,
+    bodyLength: 6.1,
+    bodyWidth: 2.5,
+    bodyHeight: 3.3,
+    maxCargoSlots: 12,
+    isDiesel: true,
+    steeringResponse: 0.7,
+    brakeForceN: 82000,
+    frontBrakeBias: 0.54,
+    aeroDragCoeff: 1.56,
+    hitchOffsetZ: -1.65,
+  },
+  kamaz5490: {
+    id: 'kamaz5490',
+    name: 'КамАЗ-5490 K5',
+    subtitle: 'Р6 450 л.с. · Магистральный тягач',
+    massKg: 7900,
+    wheelBase: 3.78,
+    trackWidth: 2.04,
+    wheelRadius: 0.54,
+    wheelWidth: 0.32,
+    suspensionRest: 0.7,
+    suspensionTravel: 0.24,
+    springStiffness: 132000,
+    compressionDamping: 16400,
+    reboundDamping: 23000,
+    antiRollStiffness: 42000,
+    cgHeight: 1.18,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: true,
+    maxSteerAngle: 0.52,
+    peakTorqueNm: 2060,
+    idleRpm: 580,
+    redlineRpm: 2200,
+    gearRatios: [-6.4, 6.45, 4.32, 2.91, 1.98, 1.38, 1.0, 0.78],
+    finalDrive: 3.73,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 700,
+    baseGrip: 1.15,
+    bellyClearance: 0.27,
+    roofRackY: 2.98,
+    bodyLength: 6.15,
+    bodyWidth: 2.5,
+    bodyHeight: 3.4,
+    maxCargoSlots: 12,
+    isDiesel: true,
+    steeringResponse: 0.74,
+    brakeForceN: 88000,
+    frontBrakeBias: 0.55,
+    aeroDragCoeff: 1.48,
+    hitchOffsetZ: -1.7,
+  },
+  volvo_fh: {
+    id: 'volvo_fh',
+    name: 'Volvo FH',
+    subtitle: 'D13 500 л.с. · Globetrotter 4×2',
+    massKg: 8200,
+    wheelBase: 3.8,
+    trackWidth: 2.06,
+    wheelRadius: 0.54,
+    wheelWidth: 0.32,
+    suspensionRest: 0.7,
+    suspensionTravel: 0.24,
+    springStiffness: 138000,
+    compressionDamping: 17000,
+    reboundDamping: 24000,
+    antiRollStiffness: 46000,
+    cgHeight: 1.2,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: true,
+    maxSteerAngle: 0.54,
+    peakTorqueNm: 2500,
+    idleRpm: 560,
+    redlineRpm: 2200,
+    gearRatios: [-6.6, 6.52, 4.36, 2.94, 2.02, 1.4, 1.0, 0.77],
+    finalDrive: 3.46,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 900,
+    baseGrip: 1.18,
+    bellyClearance: 0.26,
+    roofRackY: 3.1,
+    bodyLength: 6.2,
+    bodyWidth: 2.52,
+    bodyHeight: 3.55,
+    maxCargoSlots: 12,
+    isDiesel: true,
+    steeringResponse: 0.78,
+    brakeForceN: 96000,
+    frontBrakeBias: 0.56,
+    aeroDragCoeff: 1.38,
+    hitchOffsetZ: -1.72,
+  },
+  scania_r: {
+    id: 'scania_r',
+    name: 'Scania R V8',
+    subtitle: 'V8 580 л.с. · Топовый магистрал',
+    massKg: 8100,
+    wheelBase: 3.75,
+    trackWidth: 2.06,
+    wheelRadius: 0.54,
+    wheelWidth: 0.32,
+    suspensionRest: 0.7,
+    suspensionTravel: 0.24,
+    springStiffness: 140000,
+    compressionDamping: 17200,
+    reboundDamping: 24400,
+    antiRollStiffness: 48000,
+    cgHeight: 1.18,
+    isAwd: false,
+    hasLowRange: false,
+    hasDiffLock: true,
+    maxSteerAngle: 0.54,
+    peakTorqueNm: 2950,
+    idleRpm: 560,
+    redlineRpm: 2250,
+    gearRatios: [-6.8, 6.62, 4.44, 2.98, 2.04, 1.42, 1.0, 0.76],
+    finalDrive: 3.4,
+    lowRangeRatio: 1.0,
+    fuelCapacityL: 1000,
+    baseGrip: 1.2,
+    bellyClearance: 0.26,
+    roofRackY: 3.05,
+    bodyLength: 6.15,
+    bodyWidth: 2.52,
+    bodyHeight: 3.5,
+    maxCargoSlots: 12,
+    isDiesel: true,
+    steeringResponse: 0.8,
+    brakeForceN: 102000,
+    frontBrakeBias: 0.56,
+    aeroDragCoeff: 1.36,
+    hitchOffsetZ: -1.7,
+  },
+  kraz255b: {
+    id: 'kraz255b',
+    name: 'КрАЗ-255Б',
+    subtitle: 'ЯМЗ-238 дизель · Лаптёжник 6×6',
+    massKg: 11950,
+    wheelBase: 4.4,
+    trackWidth: 2.18,
+    wheelRadius: 0.66,
+    wheelWidth: 0.46,
+    suspensionRest: 0.86,
+    suspensionTravel: 0.38,
+    springStiffness: 178000,
+    compressionDamping: 22000,
+    reboundDamping: 31000,
+    antiRollStiffness: 52000,
+    cgHeight: 1.28,
+    isAwd: true,
+    hasLowRange: true,
+    hasDiffLock: true,
+    maxSteerAngle: 0.46,
+    peakTorqueNm: 1080,
+    idleRpm: 580,
+    redlineRpm: 2250,
+    gearRatios: [-6.5, 6.17, 3.4, 1.79, 1.0, 0.78],
+    finalDrive: 6.8,
+    lowRangeRatio: 2.28,
+    fuelCapacityL: 330,
+    baseGrip: 1.24,
+    bellyClearance: 0.46,
+    roofRackY: 2.45,
+    bodyLength: 8.64,
+    bodyWidth: 2.75,
+    bodyHeight: 2.7,
+    maxCargoSlots: 14,
+    isDiesel: true,
+    steeringResponse: 0.54,
+    brakeForceN: 84000,
+    frontBrakeBias: 0.54,
+    aeroDragCoeff: 1.92,
+    hitchOffsetZ: -4.2,
+  },
+  maz537: {
+    id: 'maz537',
+    name: 'МАЗ-537',
+    subtitle: 'Д-12А V12 525 л.с. · Тягач 8×8',
+    massKg: 21600,
+    wheelBase: 4.7,
+    trackWidth: 2.34,
+    wheelRadius: 0.78,
+    wheelWidth: 0.5,
+    suspensionRest: 0.98,
+    suspensionTravel: 0.34,
+    springStiffness: 295000,
+    compressionDamping: 36000,
+    reboundDamping: 52000,
+    antiRollStiffness: 85000,
+    cgHeight: 1.38,
+    isAwd: true,
+    hasLowRange: true,
+    hasDiffLock: true,
+    maxSteerAngle: 0.44,
+    peakTorqueNm: 2650,
+    idleRpm: 550,
+    redlineRpm: 2100,
+    gearRatios: [-5.8, 5.4, 3.2, 1.85, 1.0, 0.74],
+    finalDrive: 6.9,
+    lowRangeRatio: 2.1,
+    fuelCapacityL: 840,
+    baseGrip: 1.28,
+    bellyClearance: 0.52,
+    roofRackY: 2.55,
+    bodyLength: 8.96,
+    bodyWidth: 2.88,
+    bodyHeight: 2.75,
+    maxCargoSlots: 12,
+    isDiesel: true,
+    steeringResponse: 0.46,
+    brakeForceN: 138000,
+    frontBrakeBias: 0.52,
+    aeroDragCoeff: 2.15,
+    hitchOffsetZ: -2.55,
+  },
 };
 
 export interface PaintOption {
@@ -666,60 +1605,60 @@ export interface UpgradeInfo {
   description: string;
 }
 
-// All upgrades are completely FREE for sandbox exploration!
+// Цены обвеса и оснащения (платный тюнинг в гараже, синхронизирован с экономикой)
 export const UPGRADE_CATALOG: UpgradeInfo[] = [
   {
     id: 'chains',
     name: 'Цепи на колёса',
-    price: 0,
+    price: 4_500,
     description: '+32% сцепления на льду и пухляке (клавиша V).',
   },
   {
     id: 'studs',
     name: 'Шипованная резина',
-    price: 0,
+    price: 14_000,
     description: '+42% уверенного держака на голом льду и гололёде.',
   },
   {
     id: 'turbo',
     name: 'Турбонаддув',
-    price: 0,
+    price: 38_000,
     description: '+38% тяги, свист турбины и пшик blow-off.',
   },
   {
     id: 'lift',
     name: 'Лифт и злая резина',
-    price: 0,
+    price: 26_000,
     description: '+6 см клиренса и уверенный ход по глубокому снегу.',
   },
   {
     id: 'lightbar',
     name: 'LED-люстра на крыше',
-    price: 0,
+    price: 9_500,
     description: 'Мощный дальний свет, пробивает метель и ночь (L).',
   },
   {
     id: 'snorkel',
     name: 'Шноркель',
-    price: 0,
+    price: 8_000,
     description: 'Экспедиционный вид и защита воздухозаборника в сугробах.',
   },
   {
     id: 'roofbox',
     name: 'Экспедиционный бокс',
-    price: 0,
+    price: 16_500,
     description: 'Вместительный закрытый кофр на крышу для дальних поездок.',
   },
   {
     id: 'heater',
     name: 'Усиленная печка',
-    price: 0,
+    price: 7_500,
     description: 'Размораживает стекло в 2.5 раза быстрее (графика «Высокая»+).',
   },
   {
     id: 'bumper',
     name: 'Силовой бампер',
-    price: 0,
+    price: 19_000,
     description: 'Брутальный металлический кенгурятник для суровой тайги.',
   },
 ];
@@ -789,35 +1728,35 @@ export const SURFACE_PHYSICS: Record<
   asphalt: {
     label: 'Асфальт (тест)',
     mu: 0.96,
-    rollingResist: 0.011,
+    rollingResist: 0.016,
     dragFactor: 0.004,
     color: '#475569',
   },
   packed_snow: {
     label: 'Укатанная колея',
     mu: 0.54,
-    rollingResist: 0.018,
+    rollingResist: 0.022,
     dragFactor: 0.025,
     color: '#cbd5e1',
   },
   deep_snow: {
     label: 'Глубокий пухляк',
     mu: 0.39,
-    rollingResist: 0.038,
+    rollingResist: 0.042,
     dragFactor: 0.11,
     color: '#93c5fd',
   },
   ice: {
     label: 'Гололёд / озеро',
     mu: 0.18,
-    rollingResist: 0.008,
+    rollingResist: 0.01,
     dragFactor: 0.006,
     color: '#38bdf8',
   },
   gravel: {
     label: 'Мёрзлый грунт',
     mu: 0.82,
-    rollingResist: 0.013,
+    rollingResist: 0.018,
     dragFactor: 0.01,
     color: '#d6a679',
   },
@@ -1013,6 +1952,12 @@ export const TRAILER_CARGO_LIMIT: CargoZoneLimit = {
   maxSize: 'large',
 };
 
+export const SEMI_TRAILER_CARGO_LIMIT: CargoZoneLimit = {
+  maxSlots: 12,
+  maxWeightKg: 14000,
+  maxSize: 'large',
+};
+
 export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
   bicycle: {
     maxPayloadKg: 30,
@@ -1066,6 +2011,60 @@ export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
       roof: { maxSlots: 3, maxWeightKg: 70, maxSize: 'medium' },
     },
   },
+  vaz2110: {
+    maxPayloadKg: 310,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 100, maxSize: 'medium' },
+      trunk: { maxSlots: 3, maxWeightKg: 170, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 55, maxSize: 'medium' },
+    },
+  },
+  gaz3110: {
+    maxPayloadKg: 420,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 120, maxSize: 'medium' },
+      trunk: { maxSlots: 4, maxWeightKg: 230, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 70, maxSize: 'medium' },
+    },
+  },
+  granta: {
+    maxPayloadKg: 340,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 105, maxSize: 'medium' },
+      trunk: { maxSlots: 3, maxWeightKg: 185, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 60, maxSize: 'medium' },
+    },
+  },
+  vesta_sw: {
+    maxPayloadKg: 460,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 120, maxSize: 'medium' },
+      trunk: { maxSlots: 4, maxWeightKg: 270, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 3, maxWeightKg: 75, maxSize: 'medium' },
+    },
+  },
+  corolla: {
+    maxPayloadKg: 360,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 110, maxSize: 'medium' },
+      trunk: { maxSlots: 3, maxWeightKg: 195, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 60, maxSize: 'medium' },
+    },
+  },
+  mark2: {
+    maxPayloadKg: 380,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 115, maxSize: 'medium' },
+      trunk: { maxSlots: 3, maxWeightKg: 210, maxSize: 'medium', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 55, maxSize: 'medium' },
+    },
+  },
   niva: {
     maxPayloadKg: 300,
     hardOverloadMult: 1.35,
@@ -1075,6 +2074,15 @@ export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
       roof: { maxSlots: 2, maxWeightKg: 60, maxSize: 'medium' },
     },
   },
+  niva_travel: {
+    maxPayloadKg: 420,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 110, maxSize: 'medium' },
+      trunk: { maxSlots: 4, maxWeightKg: 240, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 2, maxWeightKg: 75, maxSize: 'medium' },
+    },
+  },
   uaz469: {
     maxPayloadKg: 520,
     hardOverloadMult: 1.35,
@@ -1082,6 +2090,24 @@ export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
       cabin_seat: { maxSlots: 2, maxWeightKg: 110, maxSize: 'medium' },
       trunk: { maxSlots: 4, maxWeightKg: 280, maxSize: 'large', enclosed: true },
       roof: { maxSlots: 3, maxWeightKg: 85, maxSize: 'medium' },
+    },
+  },
+  patriot: {
+    maxPayloadKg: 680,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 130, maxSize: 'medium' },
+      trunk: { maxSlots: 5, maxWeightKg: 440, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 3, maxWeightKg: 110, maxSize: 'medium' },
+    },
+  },
+  pickup: {
+    maxPayloadKg: 1080,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 120, maxSize: 'medium' },
+      bed: { maxSlots: 6, maxWeightKg: 980, maxSize: 'large' },
+      roof: { maxSlots: 2, maxWeightKg: 70, maxSize: 'medium' },
     },
   },
   buhanka: {
@@ -1109,13 +2135,118 @@ export const VEHICLE_CARGO_LIMITS: Record<VehicleId, VehicleCargoLimits> = {
       bed: { maxSlots: 12, maxWeightKg: 5700, maxSize: 'large' },
     },
   },
+  sobol4x4: {
+    maxPayloadKg: 980,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 120, maxSize: 'medium' },
+      trunk: { maxSlots: 6, maxWeightKg: 780, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 4, maxWeightKg: 120, maxSize: 'medium' },
+    },
+  },
+  gazelle_next: {
+    maxPayloadKg: 1500,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 120, maxSize: 'medium' },
+      trunk: { maxSlots: 8, maxWeightKg: 1380, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 4, maxWeightKg: 140, maxSize: 'medium' },
+    },
+  },
+  transit: {
+    maxPayloadKg: 1450,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 120, maxSize: 'medium' },
+      trunk: { maxSlots: 8, maxWeightKg: 1330, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 4, maxWeightKg: 140, maxSize: 'medium' },
+    },
+  },
+  sprinter: {
+    maxPayloadKg: 1850,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 120, maxSize: 'medium' },
+      trunk: { maxSlots: 10, maxWeightKg: 1730, maxSize: 'large', enclosed: true },
+      roof: { maxSlots: 4, maxWeightKg: 150, maxSize: 'medium' },
+    },
+  },
+  gaz66: {
+    maxPayloadKg: 2400,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+      bed: { maxSlots: 9, maxWeightKg: 2320, maxSize: 'large' },
+    },
+  },
+  zil130: {
+    maxPayloadKg: 5200,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+      bed: { maxSlots: 11, maxWeightKg: 5120, maxSize: 'large' },
+    },
+  },
+  gazon_next: {
+    maxPayloadKg: 5000,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+      bed: { maxSlots: 11, maxWeightKg: 4920, maxSize: 'large' },
+    },
+  },
+  maz5440: {
+    maxPayloadKg: 14000,
+    hardOverloadMult: 1.3,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+    },
+  },
+  kamaz5490: {
+    maxPayloadKg: 14000,
+    hardOverloadMult: 1.3,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+    },
+  },
+  volvo_fh: {
+    maxPayloadKg: 14000,
+    hardOverloadMult: 1.3,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+    },
+  },
+  scania_r: {
+    maxPayloadKg: 14000,
+    hardOverloadMult: 1.3,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+    },
+  },
+  kraz255b: {
+    maxPayloadKg: 7500,
+    hardOverloadMult: 1.35,
+    zones: {
+      cabin_seat: { maxSlots: 1, maxWeightKg: 80, maxSize: 'medium' },
+      bed: { maxSlots: 12, maxWeightKg: 7420, maxSize: 'large' },
+    },
+  },
+  maz537: {
+    maxPayloadKg: 14000,
+    hardOverloadMult: 1.3,
+    zones: {
+      cabin_seat: { maxSlots: 2, maxWeightKg: 160, maxSize: 'medium' },
+    },
+  },
 };
 
 export function getZoneLimit(
   vehicleId: VehicleId,
   zone: CargoMountZone
 ): CargoZoneLimit | null {
-  if (zone === 'trailer') return TRAILER_CARGO_LIMIT;
+  if (zone === 'trailer') {
+    return isSemiTractorId(vehicleId) ? SEMI_TRAILER_CARGO_LIMIT : TRAILER_CARGO_LIMIT;
+  }
   return VEHICLE_CARGO_LIMITS[vehicleId].zones[zone] ?? null;
 }
 
@@ -1149,11 +2280,22 @@ export function getDefaultCargoZonesForVehicle(
   trailerAttached: boolean
 ): CargoMountZone[] {
   if (vehicleId === 'bicycle') return ['roof'];
-  const isTruck = vehicleId === 'ural4320' || vehicleId === 'kamaz4310';
-  const base: CargoMountZone[] = isTruck
+  const isSemi = isSemiTractorId(vehicleId);
+  if (isSemi) {
+    return trailerAttached ? ['trailer', 'cabin_seat'] : ['cabin_seat'];
+  }
+  const isBedTruck =
+    vehicleId === 'ural4320' ||
+    vehicleId === 'kamaz4310' ||
+    vehicleId === 'gaz66' ||
+    vehicleId === 'zil130' ||
+    vehicleId === 'gazon_next' ||
+    vehicleId === 'kraz255b' ||
+    vehicleId === 'pickup';
+  const base: CargoMountZone[] = isBedTruck
     ? ['bed', 'cabin_seat']
-    // Сначала видимые места (салон и крыша), закрытый багажник — для переполнения.
-    : ['cabin_seat', 'roof', 'trunk'];
+    : // Сначала видимые места (салон и крыша), закрытый багажник — для переполнения.
+      ['cabin_seat', 'roof', 'trunk'];
   if (trailerAttached) base.push('trailer');
   return base;
 }
@@ -1177,17 +2319,103 @@ export function getCargoZoneLocalOffset(
       visible: true,
     };
   }
+  if (zone === 'trailer' && isSemiTractorId(spec.id)) {
+    const col = slotIndex % 2 === 0 ? -1 : 1;
+    const row = Math.floor(Math.max(0, Math.min(11, slotIndex)) / 2);
+    return {
+      x: col * 0.56,
+      y: 0.72,
+      z: 3.4 - row * 1.35,
+      cgFactor: 0.65,
+      latchMult: 1.45,
+      damageMult: 0.62,
+      visible: false, // внутри закрытого тентованного/фургонного полуприцепа
+    };
+  }
+  if (
+    spec.id === 'sobol4x4' ||
+    spec.id === 'gazelle_next' ||
+    spec.id === 'transit' ||
+    spec.id === 'sprinter' ||
+    spec.id === 'gaz66' ||
+    spec.id === 'zil130' ||
+    spec.id === 'gazon_next' ||
+    spec.id === 'kraz255b' ||
+    isSemiTractorId(spec.id)
+  ) {
+    const isHeavy = isSemiTractorId(spec.id) || spec.id === 'kraz255b';
+    const isMedTruck = spec.id === 'gaz66' || spec.id === 'zil130' || spec.id === 'gazon_next';
+    if (zone === 'cabin_seat') {
+      return {
+        x: -spec.bodyWidth * 0.25,
+        y: isHeavy ? 1.18 : isMedTruck ? 0.96 : 0.72,
+        z: spec.bodyLength * 0.26,
+        cgFactor: 0.56,
+        latchMult: 1.95,
+        damageMult: 0.5,
+        visible: true,
+      };
+    }
+    if (zone === 'trunk') {
+      const col = slotIndex % 2 === 0 ? -1 : 1;
+      const row = Math.floor(Math.max(0, slotIndex) / 2);
+      return {
+        x: col * 0.42,
+        y: 0.62,
+        z: 0.6 - row * 0.68,
+        cgFactor: 0.6,
+        latchMult: 1.85,
+        damageMult: 0.55,
+        visible: false,
+      };
+    }
+    if (zone === 'bed') {
+      const bCols = 3;
+      const clamped = Math.max(0, Math.min(11, slotIndex));
+      const bCol = (clamped % bCols) - 1;
+      const bRow = Math.floor(clamped / bCols);
+      return {
+        x: bCol * 0.58,
+        y: isHeavy ? 1.38 : 1.12,
+        z: -0.45 - bRow * 0.8,
+        cgFactor: 0.92,
+        latchMult: 1.25,
+        damageMult: 0.85,
+        visible: true,
+      };
+    }
+    const col = slotIndex % 2 === 0 ? -1 : 1;
+    const row = Math.floor(Math.max(0, slotIndex) / 2);
+    return {
+      x: col * 0.36,
+      y: spec.roofRackY + 0.14,
+      z: -0.25 - row * 0.65,
+      cgFactor: 1.55,
+      latchMult: hasRoofbox ? 1.45 : 0.85,
+      damageMult: hasRoofbox ? 0.75 : 1.22,
+      visible: !hasRoofbox,
+    };
+  }
   const isKamaz = spec.id === 'kamaz4310';
   const isUral = spec.id === 'ural4320';
   const isTruck = isKamaz || isUral;
   const isBuhanka = spec.id === 'buhanka';
   const isNiva = spec.id === 'niva';
+  const isNivaTravel = spec.id === 'niva_travel';
   const isUaz = spec.id === 'uaz469';
+  const isPatriot = spec.id === 'patriot';
+  const isPickup = spec.id === 'pickup';
 
   const isOka = spec.id === 'oka';
   const isZaz = spec.id === 'zaz968m';
   const isVaz2109 = spec.id === 'vaz2109';
   const isVaz2104 = spec.id === 'vaz2104';
+  const isVaz2110 = spec.id === 'vaz2110';
+  const isGaz3110 = spec.id === 'gaz3110';
+  const isGranta = spec.id === 'granta';
+  const isVestaSw = spec.id === 'vesta_sw';
+  const isCorolla = spec.id === 'corolla';
+  const isMark2 = spec.id === 'mark2';
 
   // Точные базовые координаты из carBuilder.ts.
   const floorY = isKamaz ? 0.14 : isUral ? 0.12 : 0.04;
@@ -1197,49 +2425,81 @@ export function getCargoZoneLocalOffset(
       ? 2.02
       : isBuhanka
         ? 1.72
-        : isUaz
-          ? 1.56
-          : isNiva
-            ? 1.38
-            : isVaz2104
-              ? 1.24
-              : isOka
-                ? 1.2
-                : 1.18;
+        : isPatriot
+          ? 1.66
+          : isPickup
+            ? 1.6
+            : isUaz
+              ? 1.56
+              : isNivaTravel
+                ? 1.44
+                : isNiva
+                  ? 1.38
+                  : isVestaSw
+                    ? 1.28
+                    : isGranta
+                      ? 1.25
+                      : isVaz2104 || isGaz3110
+                        ? 1.24
+                        : isCorolla
+                          ? 1.22
+                          : isOka || isVaz2110 || isMark2
+                            ? 1.2
+                            : 1.18;
   const roofFrontZ = isKamaz
     ? 2.86
     : isUral
       ? 1.38
       : isBuhanka
         ? 1.74
-        : isUaz
-          ? 0.44
-          : isNiva
-            ? 0.24
-            : isOka
-              ? 0.16
-              : isVaz2109
-                ? 0.22
-                : 0.24;
+        : isPatriot
+          ? 0.56
+          : isPickup
+            ? 0.62
+            : isUaz
+              ? 0.44
+              : isGaz3110 || isMark2
+                ? 0.36
+                : isNiva || isNivaTravel
+                  ? 0.28
+                  : isOka
+                    ? 0.16
+                    : isVaz2109
+                      ? 0.22
+                      : isVaz2110 || isGranta || isVestaSw || isCorolla
+                        ? 0.3
+                        : 0.24;
   const roofRearZ = isKamaz
     ? 1.24
     : isUral
       ? 0.16
       : isBuhanka
         ? -1.96
-        : isUaz
-          ? -1.78
-          : isNiva
-            ? -1.56
-            : isVaz2104
-              ? -1.76
-              : isOka
-                ? -1.32
-                : isVaz2109
-                  ? -1.42
-                  : isZaz
-                    ? -0.82
-                    : -0.96;
+        : isPatriot
+          ? -2.06
+          : isPickup
+            ? -0.68
+            : isUaz
+              ? -1.78
+              : isNivaTravel
+                ? -1.72
+                : isNiva
+                  ? -1.56
+                  : isVestaSw
+                    ? -1.88
+                    : isVaz2104
+                      ? -1.76
+                      : isOka
+                        ? -1.32
+                        : isVaz2109
+                          ? -1.42
+                          : isGaz3110 || isMark2
+                            ? -1.16
+                            : isCorolla || isVaz2110 || isGranta
+                              ? -1.04
+                              : isZaz
+                                ? -0.82
+                                : -0.96;
   const roofMidZ = (roofFrontZ + roofRearZ) * 0.5;
   const seatBaseZ = isKamaz ? 1.98 : isUral ? 0.56 : isBuhanka ? 1.18 : isOka ? -0.14 : -0.08;
   const rackSurfaceY = roofY + 0.095; // верх поперечин багажника
@@ -1292,6 +2552,20 @@ export function getCargoZoneLocalOffset(
   }
 
   if (zone === 'bed') {
+    if (isPickup) {
+      const pCols = 2;
+      const bCol = clampedSlot % pCols === 0 ? -1 : 1;
+      const bRow = Math.floor(clampedSlot / pCols);
+      return {
+        x: bCol * 0.36,
+        y: 0.64,
+        z: -1.18 - bRow * 0.56,
+        cgFactor: 0.88,
+        latchMult: 1.3,
+        damageMult: 0.82,
+        visible: true,
+      };
+    }
     const bedCols = 3;
     const bCol = (clampedSlot % bedCols) - 1;
     const bRow = Math.floor(clampedSlot / bedCols);
@@ -1392,8 +2666,17 @@ export const DEFAULT_CHARACTER = {
   name: 'Водитель',
   jacketColor: '#2f5d8a',
   pantsColor: '#242c38',
+  bootsColor: '#181b20',
   hatKind: 'beanie' as const,
-  ownedClothingIds: ['jacket_basic', 'pants_basic', 'hat_beanie'],
+  accessoryKind: 'none' as const,
+  ownedClothingIds: [
+    'jacket_basic',
+    'pants_basic',
+    'hat_none',
+    'hat_beanie',
+    'boots_basic',
+    'acc_none',
+  ],
 };
 
 /** Прогрессия уровня отдельной машины: ранние уровни набираются быстро ("в кайф"). */
@@ -1452,11 +2735,33 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
       zhiguli: defaultVehicle('zhiguli', '#7f1d22'),
       vaz2109: defaultVehicle('vaz2109', '#475569'),
       vaz2104: defaultVehicle('vaz2104', '#0f766e'),
+      vaz2110: defaultVehicle('vaz2110', '#1e3a5f'),
+      gaz3110: defaultVehicle('gaz3110', '#27313d'),
+      granta: defaultVehicle('granta', '#b8bec7'),
+      vesta_sw: defaultVehicle('vesta_sw', '#7c2d12'),
+      corolla: defaultVehicle('corolla', '#d6dce5'),
+      mark2: defaultVehicle('mark2', '#1f2937'),
       niva: defaultVehicle('niva', '#234232'),
+      niva_travel: defaultVehicle('niva_travel', '#3b5249'),
       uaz469: defaultVehicle('uaz469', '#465239'),
+      patriot: defaultVehicle('patriot', '#2b3a4a'),
+      pickup: defaultVehicle('pickup', '#7f1d1d'),
       buhanka: defaultVehicle('buhanka', '#24527a'),
       ural4320: defaultVehicle('ural4320', '#465239'),
       kamaz4310: defaultVehicle('kamaz4310', '#c84b24'),
+      sobol4x4: defaultVehicle('sobol4x4', '#365563'),
+      gazelle_next: defaultVehicle('gazelle_next', '#e2e8f0'),
+      transit: defaultVehicle('transit', '#cbd5e1'),
+      sprinter: defaultVehicle('sprinter', '#f1f5f9'),
+      gaz66: defaultVehicle('gaz66', '#4d5d42'),
+      zil130: defaultVehicle('zil130', '#2b6ea3'),
+      gazon_next: defaultVehicle('gazon_next', '#b84220'),
+      maz5440: defaultVehicle('maz5440', '#9f2a2b'),
+      kamaz5490: defaultVehicle('kamaz5490', '#e2e8f0'),
+      volvo_fh: defaultVehicle('volvo_fh', '#1e3a5f'),
+      scania_r: defaultVehicle('scania_r', '#0f766e'),
+      kraz255b: defaultVehicle('kraz255b', '#465239'),
+      maz537: defaultVehicle('maz537', '#3f4a36'),
     },
     economy: {
       moneyRub: STARTING_MONEY_RUB,

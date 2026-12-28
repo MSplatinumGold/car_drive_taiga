@@ -12,6 +12,7 @@ import {
   VEHICLE_SPECS,
 } from './constants';
 import type {
+  CharacterAccessoryKind,
   CharacterHatKind,
   EconomyState,
   EmployeeRole,
@@ -101,6 +102,10 @@ function sanitizeHatKind(v: unknown): CharacterHatKind {
   return v === 'none' || v === 'cap' || v === 'ushanka' ? v : 'beanie';
 }
 
+function sanitizeAccessoryKind(v: unknown): CharacterAccessoryKind {
+  return v === 'scarf' || v === 'sunglasses' || v === 'backpack' ? v : 'none';
+}
+
 function sanitizeEmployeeRole(v: unknown): EmployeeRole {
   return v === 'driver' || v === 'mechanic' ? v : 'courier';
 }
@@ -186,11 +191,15 @@ function sanitizeEconomy(src: unknown, fallback: EconomyState): EconomyState {
       name: sanitizeLabel(charSrc?.name, DEFAULT_CHARACTER.name, 24),
       jacketColor: sanitizeColor(charSrc?.jacketColor, DEFAULT_CHARACTER.jacketColor),
       pantsColor: sanitizeColor(charSrc?.pantsColor, DEFAULT_CHARACTER.pantsColor),
+      bootsColor: sanitizeColor(charSrc?.bootsColor, DEFAULT_CHARACTER.bootsColor),
       hatKind: sanitizeHatKind(charSrc?.hatKind),
-      ownedClothingIds:
-        ownedClothing.length > 0
-          ? ownedClothing
-          : [...DEFAULT_CHARACTER.ownedClothingIds],
+      accessoryKind: sanitizeAccessoryKind(charSrc?.accessoryKind),
+      ownedClothingIds: Array.from(
+        new Set([
+          ...DEFAULT_CHARACTER.ownedClothingIds,
+          ...(ownedClothing.length > 0 ? ownedClothing : []),
+        ])
+      ),
     },
     ownedProperties: sanitizeProperties(obj.ownedProperties),
     ownedBusinesses: sanitizeBusinesses(obj.ownedBusinesses),
@@ -267,11 +276,33 @@ export function sanitizeSaveObject(
     normalizedActive === 'zhiguli' ||
     normalizedActive === 'vaz2109' ||
     normalizedActive === 'vaz2104' ||
+    normalizedActive === 'vaz2110' ||
+    normalizedActive === 'gaz3110' ||
+    normalizedActive === 'granta' ||
+    normalizedActive === 'vesta_sw' ||
+    normalizedActive === 'corolla' ||
+    normalizedActive === 'mark2' ||
     normalizedActive === 'niva' ||
+    normalizedActive === 'niva_travel' ||
     normalizedActive === 'uaz469' ||
+    normalizedActive === 'patriot' ||
+    normalizedActive === 'pickup' ||
     normalizedActive === 'buhanka' ||
     normalizedActive === 'ural4320' ||
-    normalizedActive === 'kamaz4310'
+    normalizedActive === 'kamaz4310' ||
+    normalizedActive === 'sobol4x4' ||
+    normalizedActive === 'gazelle_next' ||
+    normalizedActive === 'transit' ||
+    normalizedActive === 'sprinter' ||
+    normalizedActive === 'gaz66' ||
+    normalizedActive === 'zil130' ||
+    normalizedActive === 'gazon_next' ||
+    normalizedActive === 'maz5440' ||
+    normalizedActive === 'kamaz5490' ||
+    normalizedActive === 'volvo_fh' ||
+    normalizedActive === 'scania_r' ||
+    normalizedActive === 'kraz255b' ||
+    normalizedActive === 'maz537'
       ? normalizedActive
       : BETA_ONLY_ZHIGULI
         ? 'zhiguli'
@@ -304,11 +335,33 @@ export function sanitizeSaveObject(
       zhiguli: mergeVehicle('zhiguli'),
       vaz2109: mergeVehicle('vaz2109'),
       vaz2104: mergeVehicle('vaz2104'),
+      vaz2110: mergeVehicle('vaz2110'),
+      gaz3110: mergeVehicle('gaz3110'),
+      granta: mergeVehicle('granta'),
+      vesta_sw: mergeVehicle('vesta_sw'),
+      corolla: mergeVehicle('corolla'),
+      mark2: mergeVehicle('mark2'),
       niva: mergeVehicle('niva'),
+      niva_travel: mergeVehicle('niva_travel'),
       uaz469: mergeVehicle('uaz469'),
+      patriot: mergeVehicle('patriot'),
+      pickup: mergeVehicle('pickup'),
       buhanka: mergeVehicle('buhanka'),
       ural4320: mergeUral(),
       kamaz4310: mergeVehicle('kamaz4310'),
+      sobol4x4: mergeVehicle('sobol4x4'),
+      gazelle_next: mergeVehicle('gazelle_next'),
+      transit: mergeVehicle('transit'),
+      sprinter: mergeVehicle('sprinter'),
+      gaz66: mergeVehicle('gaz66'),
+      zil130: mergeVehicle('zil130'),
+      gazon_next: mergeVehicle('gazon_next'),
+      maz5440: mergeVehicle('maz5440'),
+      kamaz5490: mergeVehicle('kamaz5490'),
+      volvo_fh: mergeVehicle('volvo_fh'),
+      scania_r: mergeVehicle('scania_r'),
+      kraz255b: mergeVehicle('kraz255b'),
+      maz537: mergeVehicle('maz537'),
     },
     economy: sanitizeEconomy(parsed.economy, fallback.economy),
     graphics: {

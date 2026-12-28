@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { BaseModal } from './components/BaseModal';
+import { CompanyModal } from './components/CompanyModal';
 import { DebugPanel } from './components/DebugPanel';
 import { HudOverlay } from './components/HudOverlay';
 import { JobsModal } from './components/JobsModal';
 import { MultiplayerModal } from './components/MultiplayerModal';
+import { PropertyModal } from './components/PropertyModal';
 import { SettingsModal } from './components/SettingsModal';
+import { ShopModal } from './components/ShopModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TutorialOverlay } from './components/TutorialOverlay';
+import { VEHICLE_CATALOG, VEHICLE_ORDER, VEHICLE_SPECS } from './game/constants';
 import { TaigaGameEngine } from './game/engine';
 import type { MpUiSnapshot } from './game/multiplayerClient';
 import type { HudSnapshot, SaveState } from './game/types';
@@ -21,6 +25,9 @@ export default function App() {
   const [debugOpen, setDebugOpen] = useState(false);
   const [mpOpen, setMpOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
+  const [propertiesOpen, setPropertiesOpen] = useState(false);
+  const [companyOpen, setCompanyOpen] = useState(false);
   const [, setJobRev] = useState(0);
 
   useEffect(() => {
@@ -41,6 +48,9 @@ export default function App() {
         setJobsOpen((prev) => !prev);
       } else if (e.code === 'Escape') {
         setJobsOpen(false);
+        setShopOpen(false);
+        setPropertiesOpen(false);
+        setCompanyOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -142,6 +152,8 @@ export default function App() {
             <BaseModal
               save={save}
               trailerAttached={hud.trailerAttached}
+              rareMarketNonce={engine.getRareMarketRefreshNonce()}
+              usedMarketNonce={engine.getUsedMarketRefreshNonce()}
               onClose={() => engine.setPhase('playing')}
               onSwitchVehicle={(id) => engine.switchVehicle(id)}
               onToggleTrailer={() => engine.toggleTrailer()}
@@ -157,7 +169,16 @@ export default function App() {
                 engine.towToSawmill(true);
                 engine.setPhase('playing');
               }}
+              onBuyRarePart={(partId) => engine.buyRarePart(partId)}
+              onSellRarePart={(partId) => engine.sellRarePart(partId)}
+              onRefreshRareMarket={() => engine.refreshRareMarket()}
+              onBuyUsedVehicle={(listingId) => engine.buyUsedVehicle(listingId)}
+              onSellVehicle={(id) => engine.sellVehicle(id)}
+              onRefreshUsedMarket={() => engine.refreshUsedMarket()}
               onUpdateCharacter={(patch) => engine.updateCharacter(patch)}
+              onOpenShop={() => setShopOpen(true)}
+              onOpenProperties={() => setPropertiesOpen(true)}
+              onOpenCompany={() => setCompanyOpen(true)}
             />
           )}
 
@@ -203,6 +224,7 @@ export default function App() {
               <JobsModal
                 save={save}
                 offers={jobState.offers}
+                missions={jobState.missions}
                 activeJob={jobState.activeJob}
                 lastPayout={jobState.lastPayout}
                 trailerAttached={hud.trailerAttached}
@@ -218,6 +240,64 @@ export default function App() {
               />
             );
           })()}
+
+          {shopOpen && (
+            <ShopModal
+              moneyRub={save.economy.moneyRub}
+              character={save.economy.character}
+              onClose={() => setShopOpen(false)}
+              onBuyItem={(itemId) => engine.buyClothingItem(itemId)}
+              onEquipItem={(itemId) => engine.equipClothingItem(itemId)}
+              onBuyBundle={(bundleId) => engine.buyOutfitBundle(bundleId)}
+            />
+          )}
+
+          {propertiesOpen && (
+            <PropertyModal
+              moneyRub={save.economy.moneyRub}
+              ownedProperties={save.economy.ownedProperties}
+              worldMode={save.worldMode}
+              onClose={() => setPropertiesOpen(false)}
+              onBuy={(propertyId) => engine.buyProperty(propertyId)}
+              onSell={(propertyId) => engine.sellProperty(propertyId)}
+              onTeleport={(propertyId) => {
+                const res = engine.teleportToProperty(propertyId);
+                if (res.ok) setPropertiesOpen(false);
+              }}
+            />
+          )}
+
+          {companyOpen && (
+            <CompanyModal
+              moneyRub={save.economy.moneyRub}
+              ownedBusinesses={save.economy.ownedBusinesses}
+              employees={save.economy.employees}
+              ownedProperties={save.economy.ownedProperties}
+              ownedVehicles={VEHICLE_ORDER.filter(
+                (id) => id !== 'bicycle' && save.vehicles[id].owned
+              ).map((id) => ({
+                id,
+                name: VEHICLE_SPECS[id].name,
+                priceRub: VEHICLE_CATALOG[id].priceRub,
+              }))}
+              worldMode={save.worldMode}
+              onClose={() => setCompanyOpen(false)}
+              onBuyBusiness={(businessId) => engine.buyBusiness(businessId)}
+              onUpgradeBusiness={(businessId) => engine.upgradeBusiness(businessId)}
+              onSellBusiness={(businessId) => engine.sellBusiness(businessId)}
+              onCollectBusiness={(businessId) => engine.collectBusinessProfit(businessId)}
+              onCollectAll={() => engine.collectAllBusinessProfits()}
+              onTeleportBusiness={(businessId) => {
+                const res = engine.teleportToBusiness(businessId);
+                if (res.ok) setCompanyOpen(false);
+              }}
+              onHireEmployee={(role, name) => engine.hireEmployee(role, name)}
+              onAssignEmployee={(employeeId, businessId) =>
+                engine.assignEmployee(employeeId, businessId)
+              }
+              onFireEmployee={(employeeId) => engine.fireEmployee(employeeId)}
+            />
+          )}
 
           <DebugPanel
             open={debugOpen}

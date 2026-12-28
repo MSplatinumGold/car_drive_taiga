@@ -14,7 +14,13 @@ import {
   getCargoZoneLocalOffset,
   getDefaultCargoZonesForVehicle,
   getZoneLimit,
+  isSemiTractorId,
 } from './constants';
+import {
+  calcCombinedVehicleBonuses,
+  NEUTRAL_VEHICLE_BONUSES,
+  type CombinedVehicleBonuses,
+} from './markets';
 import type {
   CargoKind,
   CargoMountZone,
@@ -228,6 +234,7 @@ export class VehiclePhysics {
   public engineRunning = true;
   public isBrokenDown = false;
   public breakdownReason: 'fuel' | 'engine' | 'tire' | 'suspension' | null = null;
+  public rareBonuses: CombinedVehicleBonuses = NEUTRAL_VEHICLE_BONUSES;
   private impactWearCooldown = 0;
   public turboBoost = 0;
   public lowRange = false;
@@ -334,12 +341,21 @@ export class VehiclePhysics {
     if (!owned.upgrades.chains) this.chainsEquipped = false;
     if (!this.spec.hasLowRange) this.lowRange = false;
     if (!this.spec.hasDiffLock) this.diffLock = false;
+    this.refreshPerformanceBonuses();
     this.syncBreakdownState();
 
     if (!preserveTransform) {
       const sp = this.world.getDefaultSpawn();
       this.resetAt(sp.x, sp.z, sp.headingRad);
     }
+  }
+
+  public refreshPerformanceBonuses(): void {
+    if (this.vehicleId === 'bicycle' || !this.owned) {
+      this.rareBonuses = NEUTRAL_VEHICLE_BONUSES;
+      return;
+    }
+    this.rareBonuses = calcCombinedVehicleBonuses(this.owned.rareParts ?? [], this.owned.xp ?? 0);
   }
 
   public getFuelCapacityL(): number {
@@ -385,11 +401,12 @@ export class VehiclePhysics {
     this.impactWearCooldown = 0.28;
     const s = Math.min(1, Math.max(0, strength01));
     const w = this.owned.wear;
+    const wearMult = this.rareBonuses.wearRateMult;
     // Сильный лобовой удар бьёт мотор и подвеску; боковой/задний — больше ходовую и тормоза/шины.
-    w.engine = Math.max(0, w.engine - s * (isFront ? 0.16 : 0.04));
-    w.suspension = Math.max(0, w.suspension - s * (isFront ? 0.12 : 0.14));
-    w.brakes = Math.max(0, w.brakes - s * 0.05);
-    w.tires = Math.max(0, w.tires - s * 0.04);
+    w.engine = Math.max(0, w.engine - s * (isFront ? 0.16 : 0.04) * wearMult);
+    w.suspension = Math.max(0, w.suspension - s * (isFront ? 0.12 : 0.14) * wearMult);
+    w.brakes = Math.max(0, w.brakes - s * 0.05 * wearMult);
+    w.tires = Math.max(0, w.tires - s * 0.04 * wearMult);
 
     // Повреждение и срыв креплений груза при ударе (в салоне/багажнике безопаснее, чем на крыше).
     const hasRoofbox = this.owned.upgrades.roofbox;
@@ -518,8 +535,33 @@ export class VehiclePhysics {
     }
   }
 
+  private getTrailerParams(): {
+    tongueLen: number;
+    baseMassKg: number;
+    massCoupling: number;
+    maxAngleRad: number;
+    groundOffsetY: number;
+  } {
+    if (isSemiTractorId(this.vehicleId)) {
+      return {
+        tongueLen: 5.2,
+        baseMassKg: 5400,
+        massCoupling: 0.55,
+        maxAngleRad: 0.98, // ±56° ограничение складывания автопоезда
+        groundOffsetY: 0.52,
+      };
+    }
+    return {
+      tongueLen: 2.65,
+      baseMassKg: 920,
+      massCoupling: 0.42,
+      maxAngleRad: 1.18, // ±68° для обычного прицепа
+      groundOffsetY: 0.56,
+    };
+  }
+
   public snapTrailerBehindCar(): void {
-    const tongueLen = 2.65;
+    const tp = this.getTrailerParams();
     _fwd.set(0, 0, 1).applyQuaternion(this.quat);
     this.trailerHeading = Math.atan2(_fwd.x, _fwd.z);
     this.trailerHitchAngle = 0;
@@ -527,9 +569,9 @@ export class VehiclePhysics {
       .set(0, 0.12, this.spec.hitchOffsetZ)
       .applyQuaternion(this.quat)
       .add(this.pos);
-    const tx = this._trailerHitchWorld.x - Math.sin(this.trailerHeading) * tongueLen;
-    const tz = this._trailerHitchWorld.z - Math.cos(this.trailerHeading) * tongueLen;
-    const ty = this.world.sampleHeight(tx, tz) + 0.56;
+    const tx = this._trailerHitchWorld.x - Math.sin(this.trailerHeading) * tp.tongueLen;
+    const tz = this._trailerHitchWorld.z - Math.cos(this.trailerHeading) * tp.tongueLen;
+    const ty = this.world.sampleHeight(tx, tz) + tp.groundOffsetY;
     this.trailerPos.set(tx, ty, tz);
     this.trailerQuat.setFromAxisAngle(_up, this.trailerHeading);
     this.prevTrailerPos.copy(this.trailerPos);
@@ -979,10 +1021,11 @@ export class VehiclePhysics {
     _right.set(1, 0, 0).applyQuaternion(this.quat);
     _carUp.set(0, 1, 0).applyQuaternion(this.quat);
 
+    const tp = this.getTrailerParams();
     const cargoStats = this.getCargoStats();
     const cargoMass = cargoStats.vehicleMassKg;
-    const trailerMass = this.trailerAttached ? 920 + cargoStats.trailerMassKg : 0;
-    const totalMass = this.spec.massKg + cargoMass + trailerMass * 0.42;
+    const trailerMass = this.trailerAttached ? tp.baseMassKg + cargoStats.trailerMassKg : 0;
+    const totalMass = this.spec.massKg + cargoMass + trailerMass * tp.massCoupling;
     const invMass = 1 / totalMass;
 
     // Взвешенный подъём ЦТ от груза (крыша сильно увеличивает крен и инерцию, багажник/салон — слабо).
@@ -1018,7 +1061,8 @@ export class VehiclePhysics {
       TIRE_COMPOUND_OPTIONS.find((o) => o.id === tuning.tireCompound) ?? TIRE_COMPOUND_OPTIONS[0];
     const diffOpt =
       DIFF_MODE_OPTIONS.find((o) => o.id === tuning.diffMode) ?? DIFF_MODE_OPTIONS[0];
-    const effRedline = this.spec.redlineRpm + stageOpt.redlineBonus;
+    const bonus = this.rareBonuses;
+    const effRedline = this.spec.redlineRpm + stageOpt.redlineBonus + bonus.redlineBonus;
     const effFinalDrive = this.spec.finalDrive * tuning.finalDriveMult;
     const wear = this.owned.wear;
     // Износ напрямую ухудшает поведение машины, а не является декоративной шкалой.
@@ -1027,7 +1071,8 @@ export class VehiclePhysics {
     const suspDampHealth = 0.45 + 0.55 * wear.suspension;
     const brakeHealthMult = 0.35 + 0.65 * wear.brakes;
     const tireGripHealth = 0.62 + 0.38 * wear.tires;
-    const effSpringStiffness = this.spec.springStiffness * tuning.springRateMult * suspSpringHealth;
+    const effSpringStiffness =
+      this.spec.springStiffness * tuning.springRateMult * suspSpringHealth * bonus.suspStiffMult;
     const effAntiRoll = this.spec.antiRollStiffness * (0.65 + tuning.springRateMult * 0.35) * suspSpringHealth;
     const effCgHeight = Math.max(0.36, this.spec.cgHeight + tuning.rideHeightCm * 0.0085);
     const effBrakeBias = tuning.brakeBiasFront;
@@ -1177,11 +1222,13 @@ export class VehiclePhysics {
       if (this.shiftCooldown > 0) {
         clutchPedal = 0.92;
       } else if (this.gear !== 0 && Math.abs(this.gear) === 1 && coupledRpm < launchRpm) {
-        // Короткая мягкая пробуксовка сцепления только на старте (передаёт 82–100% момента, не душит разгон)
+        // Короткая мягкая пробуксовка сцепления только на старте (передаёт 82–100% момента, не душит разгон).
+        // При отпущенном газе держим сцепление замкнутым почти до холостых, чтобы торможение двигателем не пропадало.
         if (effectiveThrottle > 0.05) {
           clutchPedal = Math.max(0, (1 - coupledRpm / launchRpm) * 0.18);
         } else {
-          clutchPedal = 0.85;
+          const freewheelRpm = Math.max(this.spec.idleRpm * 1.1, 900);
+          clutchPedal = coupledRpm < freewheelRpm ? 0.9 : 0;
         }
       }
     }
@@ -1259,6 +1306,7 @@ export class VehiclePhysics {
     const engineTorque = this.engineRunning
       ? this.spec.peakTorqueNm *
         stageOpt.torqueMult *
+        bonus.torqueMult *
         baseCurve *
         boostMult *
         revLimiter *
@@ -1431,8 +1479,10 @@ export class VehiclePhysics {
 
         // Гарантированный минимум демпфирования относительно критического для любой машины
         const cCrit = 2 * Math.sqrt(effSpringStiffness * (totalMass * 0.25));
-        const effCompDamp = Math.max(this.spec.compressionDamping, cCrit * 0.65) * suspDampHealth;
-        const effRebDamp = Math.max(this.spec.reboundDamping, cCrit * 0.92) * suspDampHealth;
+        const effCompDamp =
+          Math.max(this.spec.compressionDamping, cCrit * 0.65) * suspDampHealth * bonus.suspDampMult;
+        const effRebDamp =
+          Math.max(this.spec.reboundDamping, cCrit * 0.92) * suspDampHealth * bonus.suspDampMult;
         const damp = compVel >= 0 ? effCompDamp : effRebDamp;
 
         // Мягкий энергопоглощающий отбойник: гасит пробой, но НЕ пружинит машину обратно в воздух
@@ -1485,7 +1535,13 @@ export class VehiclePhysics {
             : tireOpt.snowMult;
         const absCamber = Math.abs(w.isFront ? tuning.frontCamberDeg : tuning.rearCamberDeg);
         const camberLatBonus = 1 + Math.min(absCamber, 4.5) * 0.022 - Math.max(0, absCamber - 5.5) * 0.025;
-        let surfMu = sPhys.mu * this.spec.baseGrip * liftGripBonus * seasonGripMult * tireSurfaceMult;
+        let surfMu =
+          sPhys.mu *
+          this.spec.baseGrip *
+          liftGripBonus *
+          seasonGripMult *
+          tireSurfaceMult *
+          bonus.gripMult;
         if (surfInfo.surface === 'ice') {
           surfMu *= chainMult * studsBonus * (season === 'autumn' ? 1.65 : season === 'thaw' ? 0.88 : 1.0);
         } else if (surfInfo.surface === 'deep_snow') {
@@ -1506,17 +1562,31 @@ export class VehiclePhysics {
           (isRearHandbrake
             ? this.spec.brakeForceN * 0.42
             : effectiveBrake * this.spec.brakeForceN * axleShare * absPulse) *
-          brakeHealthMult;
+          brakeHealthMult *
+          bonus.brakeMult;
         const brakeTorqueMax = brakeForceMax * this.spec.wheelRadius;
 
-        // Торможение двигателем, если газ отпущен и передача включена
+        // Торможение двигателем при отпущенном газе: масштабируется по массе, передаче, оборотам и типу мотора
         let engineBrakeTorque = 0;
-        if (isDriven && effectiveThrottle < 0.05 && this.gear !== 0 && clutchPedal < 0.5) {
-          const engBrakeForce = 240 + (this.lowRange ? 260 : 0);
-          engineBrakeTorque =
-            Math.min(Math.abs(w.omega * this.spec.wheelRadius) * 280, engBrakeForce) *
-            this.spec.wheelRadius *
-            Math.sign(w.omega);
+        if (isDriven && effectiveThrottle < 0.05 && this.gear !== 0 && clutchPedal < 0.65) {
+          const rpmFrac = THREE.MathUtils.clamp(
+            (this.rpm - this.spec.idleRpm * 0.7) / Math.max(1000, effRedline - this.spec.idleRpm),
+            0.22,
+            1.2
+          );
+          const gearFactor = THREE.MathUtils.clamp(0.42 + Math.abs(totalRatio) * 0.072, 0.52, 1.48);
+          const drivenWheels = this.spec.isAwd ? 4 : 2;
+          const baseEngDecel = this.spec.isDiesel ? 1.95 : 1.6;
+          const totalEngBrakeForce =
+            totalMass *
+            baseEngDecel *
+            (0.65 + 0.55 * rpmFrac) *
+            gearFactor *
+            (this.lowRange ? 1.55 : 1.0);
+          const wheelGroundSpd = Math.abs(w.omega * this.spec.wheelRadius);
+          const speedRamp = THREE.MathUtils.clamp(wheelGroundSpd / 0.85, 0, 1);
+          const perWheelForce = (totalEngBrakeForce / drivenWheels) * (1 - clutchPedal) * speedRamp;
+          engineBrakeTorque = perWheelForce * this.spec.wheelRadius * Math.sign(w.omega);
         }
 
         // Реальное продольное скольжение от инерции вращения колеса (slipRatio)
@@ -1546,17 +1616,18 @@ export class VehiclePhysics {
 
         // Доступный продольный запас сцепления с учётом бокового увода
         const availLong = Math.sqrt(Math.max(0, maxGrip * maxGrip - fLat * fLat));
-        const demandLong = wheelDriveTorque / R;
+        const netWheelTorque = wheelDriveTorque - engineBrakeTorque;
+        const demandLong = netWheelTorque / R;
         const isStaticDriveGrip =
           brakeTorqueMax < 1 &&
-          Math.abs(wheelDriveTorque) >= 1 &&
+          Math.abs(netWheelTorque) >= 1 &&
           Math.abs(rawSlipRatio) <= 0.14 &&
           Math.abs(demandLong) <= availLong &&
-          Math.sign(demandLong) * (vLong - wheelSpeed) >= -0.05;
+          (Math.abs(wheelDriveTorque) < 1 || Math.sign(demandLong) * (vLong - wheelSpeed) >= -0.05);
 
         let fLong = 0;
         if (isStaticDriveGrip) {
-          // Чистое сцепление: момент передаётся в грунт напрямую без паразитного тормозного выброса
+          // Чистое сцепление: момент тяги или торможения двигателем передаётся в грунт напрямую без обнуления
           fLong = demandLong;
           const staticSlip =
             maxGrip > 1 ? Math.sign(demandLong) * (Math.abs(demandLong) / maxGrip) * 0.08 : 0;
@@ -1590,7 +1661,7 @@ export class VehiclePhysics {
           if (Math.abs(wheelDriveTorque) < Math.abs(tireReactionTorque) && errBefore * errAfter < 0) {
             w.omega = groundOmega;
             if (Math.abs(brakeTorqueMax) < 1) {
-              const targetLong = Math.abs(wheelDriveTorque) >= 1 ? demandLong : 0;
+              const targetLong = Math.abs(netWheelTorque) >= 1 ? demandLong : 0;
               fLong = THREE.MathUtils.clamp(targetLong, -availLong, availLong);
             }
           } else {
@@ -1766,12 +1837,13 @@ export class VehiclePhysics {
       const rpmFrac = Math.min(1.1, this.rpm / Math.max(1000, effRedline));
       const baseLPerKm = (this.spec.isDiesel ? 0.52 : 0.36) * Math.pow(massRatio, 0.42) * stageOpt.torqueMult;
       const loadMult = 0.55 + effectiveThrottle * 0.95 + (this.lowRange ? 0.25 : 0) + (this.trailerAttached ? 0.22 : 0);
-      const burnL = idleLps * dt + distKm * baseLPerKm * loadMult * (0.7 + 0.5 * rpmFrac);
+      const burnL =
+        (idleLps * dt + distKm * baseLPerKm * loadMult * (0.7 + 0.5 * rpmFrac)) * bonus.fuelBurnMult;
       this.owned.fuelL = Math.max(0, this.owned.fuelL - burnL);
 
       // Медленный эксплуатационный износ (ощутим за несколько поездок, но не душит за 30 секунд)
       const redlineWear = rpmFrac > 0.92 ? 0.00045 * dt : 0;
-      wear.engine = Math.max(0, wear.engine - distKm * 0.0012 - redlineWear);
+      wear.engine = Math.max(0, wear.engine - (distKm * 0.0012 + redlineWear) * bonus.wearRateMult);
       if (this.owned.fuelL <= 0.001 || wear.engine <= 0.001) {
         this.owned.fuelL = Math.max(0, this.owned.fuelL);
         this.syncBreakdownState();
@@ -1783,9 +1855,23 @@ export class VehiclePhysics {
         this.dominantSurface === 'deep_snow' ? 2.4 : this.dominantSurface === 'gravel' ? 1.5 : 1.0;
       const slipWear = Math.max(0, this.maxSlip - 0.18) * 0.0028;
       const loadMult = cargoStats.overloadRatio > 1 ? 1 + (cargoStats.overloadRatio - 1) * 8 : 1;
-      wear.tires = Math.max(0, wear.tires - distKm * (0.0018 + slipWear) * (this.dominantSurface === 'asphalt' ? 1.15 : 0.85) * loadMult);
-      wear.suspension = Math.max(0, wear.suspension - distKm * 0.0014 * offroadMult * loadMult);
-      wear.brakes = Math.max(0, wear.brakes - distKm * (0.0008 + effectiveBrake * 0.0065) * Math.sqrt(loadMult));
+      wear.tires = Math.max(
+        0,
+        wear.tires -
+          distKm *
+            (0.0018 + slipWear) *
+            (this.dominantSurface === 'asphalt' ? 1.15 : 0.85) *
+            loadMult *
+            bonus.wearRateMult
+      );
+      wear.suspension = Math.max(
+        0,
+        wear.suspension - distKm * 0.0014 * offroadMult * loadMult * bonus.wearRateMult
+      );
+      wear.brakes = Math.max(
+        0,
+        wear.brakes - distKm * (0.0008 + effectiveBrake * 0.0065) * Math.sqrt(loadMult) * bonus.wearRateMult
+      );
     }
 
     // Реальный урон от перегруза и пробоя подвески до отбойников (вплоть до разрыва шины / поломки стойки!)
@@ -2039,9 +2125,9 @@ export class VehiclePhysics {
       }
     }
 
-    // 14. Articulated trailer hitch solver (jackknife-clamped ±68°, terrain-aligned!)
+    // 14. Articulated trailer / semi-trailer hitch solver (jackknife-clamped, terrain-aligned!)
     if (this.trailerAttached) {
-      const tongueLen = 2.65;
+      const tpHitch = this.getTrailerParams();
       this._trailerHitchWorld
         .set(0, 0.12, this.spec.hitchOffsetZ)
         .applyQuaternion(this.quat)
@@ -2055,17 +2141,16 @@ export class VehiclePhysics {
       let rel = targetHeading - carHead;
       while (rel > Math.PI) rel -= Math.PI * 2;
       while (rel < -Math.PI) rel += Math.PI * 2;
-      const maxAngle = 1.18;
-      rel = Math.max(-maxAngle, Math.min(maxAngle, rel));
+      rel = Math.max(-tpHitch.maxAngleRad, Math.min(tpHitch.maxAngleRad, rel));
       targetHeading = carHead + rel;
       this.trailerHeading = targetHeading;
       this.trailerHitchAngle = rel;
 
-      const tx = this._trailerHitchWorld.x - Math.sin(targetHeading) * tongueLen;
-      const tz = this._trailerHitchWorld.z - Math.cos(targetHeading) * tongueLen;
-      const ty = this.world.sampleHeight(tx, tz) + 0.56;
+      const tx = this._trailerHitchWorld.x - Math.sin(targetHeading) * tpHitch.tongueLen;
+      const tz = this._trailerHitchWorld.z - Math.cos(targetHeading) * tpHitch.tongueLen;
+      const ty = this.world.sampleHeight(tx, tz) + tpHitch.groundOffsetY;
       this.trailerPos.set(tx, ty, tz);
-      this.trailerWheelSpin += fwdSpeed * dt * 2.1;
+      this.trailerWheelSpin += fwdSpeed * dt * (isSemiTractorId(this.vehicleId) ? 1.85 : 2.1);
 
       this.world.sampleNormal(tx, tz, this._trailerNorm);
       this._trailerUp.set(this._trailerNorm.x, this._trailerNorm.y, this._trailerNorm.z).normalize();

@@ -1,9 +1,11 @@
 import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react';
 import {
+  BookOpenCheck,
   Camera,
   CloudSnow,
   Compass,
   Eye,
+  HelpCircle,
   Leaf,
   Lightbulb,
   Link2,
@@ -26,7 +28,10 @@ import {
   SURFACE_PHYSICS,
   WORLD_LOCATIONS,
 } from '../game/constants';
+import { CorridorMapView } from './CorridorMapView';
+import { STORY_NPCS, type StoryNpcId } from '../game/story';
 import type {
+  CorridorMapRoad,
   HudSnapshot,
   LocationId,
   RoadEventData,
@@ -51,6 +56,9 @@ import type { MpChatMessage } from '../shared/multiplayerProtocol';
 interface HudOverlayProps {
   hud: HudSnapshot;
   roads: Array<Array<{ x: number; z: number }>>;
+  corridorRoads?: CorridorMapRoad[];
+  storyActiveNpcId?: StoryNpcId | null;
+  storyReadyNpcIds?: ReadonlySet<StoryNpcId>;
   roadEvents: RoadEventData[];
   muted: boolean;
   mpConnected: boolean;
@@ -62,6 +70,8 @@ interface HudOverlayProps {
   onOpenPause: () => void;
   onOpenBase: () => void;
   onOpenJobs: () => void;
+  onOpenStory?: (npcId?: string) => void;
+  onOpenHelp?: () => void;
   onInteractJob: () => void;
   onOpenMultiplayer: () => void;
   onCycleCamera: () => void;
@@ -660,6 +670,9 @@ function SpeedLinesOverlay({ intensity }: { intensity: number }) {
 export function HudOverlay({
   hud,
   roads,
+  corridorRoads = [],
+  storyActiveNpcId = null,
+  storyReadyNpcIds,
   roadEvents,
   muted,
   mpConnected,
@@ -671,6 +684,8 @@ export function HudOverlay({
   onOpenPause,
   onOpenBase,
   onOpenJobs,
+  onOpenStory,
+  onOpenHelp,
   onInteractJob,
   onOpenMultiplayer,
   onCycleCamera,
@@ -688,6 +703,7 @@ export function HudOverlay({
   onTouchChange,
 }: HudOverlayProps) {
   const [mapOpen, setMapOpen] = useState(false);
+  const [mapFocus, setMapFocus] = useState<{ x: number; z: number; pxPerM: number; nonce: number } | null>(null);
   const [autoIsMobile, setAutoIsMobile] = useState(false);
 
   // Наборы активных pointerId для каждой сенсорной кнопки (решает залипания и конфликты мультитача)
@@ -832,8 +848,10 @@ export function HudOverlay({
         return;
       }
       if (e.code === 'KeyG' && !chatOpen) {
+        setMapFocus(null);
         setMapOpen((prev) => !prev);
       } else if (e.code === 'Escape' && mapOpen) {
+        setMapFocus(null);
         setMapOpen(false);
       }
     };
@@ -848,15 +866,27 @@ export function HudOverlay({
   const surfInfo = SURFACE_PHYSICS[hud.surface];
   const inCabin = hud.cameraMode === 'cockpit' || hud.cameraMode === 'hood';
 
-  // Full-screen interactive Taiga Map Modal (with click-to-teleport!)
+  const isCorridor = hud.worldMode === 'russia_corridor';
+  const mapCanvasW = autoIsMobile ? 310 : 520;
+  const mapCanvasH = autoIsMobile ? 250 : 390;
+
+  // Full-screen interactive Map Modal (Corridor 2D Canvas OR Taiga SVG)
   const mapModal = mapOpen && (
-    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#060b14]/82 p-4">
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-400/25 bg-[#0e1626] text-slate-100 shadow-2xl">
+    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#060b14]/82 p-3 sm:p-4">
+      <div
+        className={`flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl border border-slate-400/25 bg-[#0e1626] text-slate-100 shadow-2xl ${
+          isCorridor ? 'max-w-4xl' : 'max-w-2xl'
+        }`}
+      >
         <div className="flex items-center justify-between border-b border-slate-400/15 px-5 py-3.5">
           <div>
-            <h3 className="font-display text-lg font-bold text-white">Карта тайги (2400×2400 м)</h3>
+            <h3 className="font-display text-lg font-bold text-white">
+              {isCorridor ? 'Карта коридора (Москва — Владивосток)' : 'Карта тайги (2400×2400 м)'}
+            </h3>
             <p className="text-xs text-slate-400">
-              Нажмите на любую точку, чтобы мгновенно переместиться
+              {isCorridor
+                ? 'Колёсико — масштаб, перетаскивание — обзор, клик по точке или 2×клик — переезд'
+                : 'Нажмите на любую точку, чтобы мгновенно переместиться'}
             </p>
           </div>
           <button
@@ -867,26 +897,108 @@ export function HudOverlay({
           </button>
         </div>
 
-        <div className="flex flex-col items-center gap-4 overflow-y-auto p-5 sm:flex-row sm:items-start">
-          <div className="shrink-0 rounded-xl border border-slate-400/20 bg-[#0b1220] p-2">
-            <TaigaMapSvg
-              hud={hud}
-              roads={roads}
-              roadEvents={roadEvents}
-              size={360}
-              large
-              onSelectLocation={(id) => {
-                onTeleport(id);
-                setMapOpen(false);
-              }}
-            />
+        <div className="flex flex-col items-center gap-4 overflow-y-auto p-4 sm:flex-row sm:items-start sm:p-5">
+          <div className="shrink-0 space-y-2">
+            <div className="rounded-xl border border-slate-400/20 bg-[#0b1220] p-1.5">
+              {isCorridor ? (
+                <CorridorMapView
+                  mode="full"
+                  hud={hud}
+                  roads={corridorRoads}
+                  width={mapCanvasW}
+                  height={mapCanvasH}
+                  activeNpcId={storyActiveNpcId}
+                  readyNpcIds={storyReadyNpcIds}
+                  focusRequest={mapFocus}
+                  onTeleportCoords={(x, z) => {
+                    onTeleportCoords(x, z);
+                    setMapOpen(false);
+                  }}
+                />
+              ) : (
+                <TaigaMapSvg
+                  hud={hud}
+                  roads={roads}
+                  roadEvents={roadEvents}
+                  size={360}
+                  large
+                  onSelectLocation={(id) => {
+                    onTeleport(id);
+                    setMapOpen(false);
+                  }}
+                />
+              )}
+            </div>
+
+            {isCorridor && (
+              <>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapFocus({ x: 9500, z: 0, pxPerM: 0.023, nonce: Date.now() })
+                    }
+                    className="cursor-pointer rounded border border-slate-600/70 bg-slate-900/80 px-2 py-1 text-[10.5px] font-semibold text-slate-200 hover:border-amber-400"
+                  >
+                    Вся трасса
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapFocus({ x: 0, z: 0, pxPerM: 0.14, nonce: Date.now() })
+                    }
+                    className="cursor-pointer rounded border border-slate-600/70 bg-slate-900/80 px-2 py-1 text-[10.5px] font-semibold text-slate-200 hover:border-amber-400"
+                  >
+                    Москва
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapFocus({ x: 9050, z: -420, pxPerM: 0.24, nonce: Date.now() })
+                    }
+                    className="cursor-pointer rounded border border-slate-600/70 bg-slate-900/80 px-2 py-1 text-[10.5px] font-semibold text-slate-200 hover:border-amber-400"
+                  >
+                    Камень-на-Оби
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapFocus({ x: 19650, z: 220, pxPerM: 0.19, nonce: Date.now() })
+                    }
+                    className="cursor-pointer rounded border border-slate-600/70 bg-slate-900/80 px-2 py-1 text-[10.5px] font-semibold text-slate-200 hover:border-amber-400"
+                  >
+                    Владивосток
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapFocus({ x: hud.worldX, z: hud.worldZ, pxPerM: 0.24, nonce: Date.now() })
+                    }
+                    className="cursor-pointer rounded border border-amber-400/50 bg-amber-950/40 px-2 py-1 text-[10.5px] font-semibold text-amber-300 hover:border-amber-400"
+                  >
+                    К себе
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-400">
+                  <span>— <span className="text-slate-200">Трасса</span></span>
+                  <span>- - <span className="text-amber-300/80">Гравий</span></span>
+                  <span>● <span className="text-emerald-400">АЗС</span></span>
+                  <span>■ <span className="text-amber-400">Гараж</span></span>
+                  <span>● <span className="text-sky-400">Отель</span></span>
+                  <span>● <span className="text-rose-400">Кафе</span></span>
+                  <span>■ <span className="text-amber-500">Мост</span></span>
+                  <span>◎ <span className="text-amber-200">Сюжет/НПС</span></span>
+                </div>
+              </>
+            )}
           </div>
 
-          <div className="flex w-full flex-col gap-2">
-            {hud.worldMode === 'russia_corridor' ? (
+          <div className="flex w-full min-w-0 flex-col gap-2">
+            {isCorridor ? (
               <>
                 <div className="text-xs font-semibold text-slate-300">
-                  Города и мосты (коридор)
+                  Города и мосты
                 </div>
                 {RUSSIA_CORRIDOR_MANIFEST.cities.map((city) => {
                   const distM = Math.round(
@@ -940,8 +1052,46 @@ export function HudOverlay({
                     </button>
                   );
                 })}
-                <div className="mt-1 text-[10px] text-slate-400">
-                  Схема трассы и POI на карте появятся на следующем этапе (шаг 12).
+                <div className="mt-1 text-xs font-semibold text-slate-300">
+                  Персонажи (сюжет)
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {STORY_NPCS.map((npc) => {
+                    const distM = Math.round(
+                      Math.hypot(npc.corridorX - hud.worldX, npc.corridorZ - hud.worldZ)
+                    );
+                    const distLabel =
+                      distM >= 1000 ? `${(distM / 1000).toFixed(1)} км` : `${distM} м`;
+                    const isReady = storyReadyNpcIds?.has(npc.id) ?? false;
+                    return (
+                      <button
+                        key={npc.id}
+                        onClick={() => {
+                          onTeleportCoords(npc.corridorX + 8, npc.corridorZ + 8);
+                          setMapOpen(false);
+                        }}
+                        className={`flex cursor-pointer items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                          isReady
+                            ? 'border-amber-400/60 bg-amber-950/25 hover:border-amber-400'
+                            : 'border-slate-400/15 bg-[#131d31] hover:border-sky-400/60'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: npc.accentHex }}
+                          />
+                          <div className="truncate">
+                            <span className="font-semibold text-white">{npc.name}</span>
+                            {isReady && <span className="ml-1.5 text-amber-300">· !</span>}
+                          </div>
+                        </div>
+                        <span className="ml-2 shrink-0 text-slate-300 tabular-nums">
+                          {distLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </>
             ) : (
@@ -1022,6 +1172,15 @@ export function HudOverlay({
               >
                 <Menu className="h-4 w-4" />
               </button>
+              {onOpenHelp && (
+                <button
+                  onClick={onOpenHelp}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-400/25 bg-[#0b1220]/84 text-sky-300"
+                  title="Справка (F1)"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </button>
+              )}
               <button
                 onClick={onCycleCamera}
                 className="flex h-9 items-center gap-1 rounded-lg border border-slate-400/25 bg-[#0b1220]/84 px-2.5 text-[11px] font-semibold text-slate-100"
@@ -1047,6 +1206,19 @@ export function HudOverlay({
                 <Package className="h-3.5 w-3.5 text-emerald-400" />
                 {hud.activeJob ? 'В пути' : 'Заказы'}
               </button>
+              {onOpenStory && (
+                <button
+                  onClick={() => onOpenStory(hud.nearNpc?.id)}
+                  className={`flex h-9 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold ${
+                    hud.nearNpc?.hasReadyReward
+                      ? 'border-amber-400 bg-amber-950/85 text-amber-200'
+                      : 'border-slate-400/25 bg-[#0b1220]/84 text-slate-100'
+                  }`}
+                >
+                  <BookOpenCheck className="h-3.5 w-3.5 text-amber-400" />
+                  Сюжет
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -1081,8 +1253,22 @@ export function HudOverlay({
             </div>
           </div>
 
-          {/* Center minimal toast */}
+          {/* Center minimal toast & NPC prompt */}
           <div className="flex flex-col items-center gap-1.5 self-center">
+            {hud.nearNpc && onOpenStory && (
+              <button
+                type="button"
+                onClick={() => onOpenStory(hud.nearNpc?.id)}
+                className={`pointer-events-auto flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold ${
+                  hud.nearNpc.hasReadyReward
+                    ? 'border-amber-400 bg-amber-950/90 text-amber-200'
+                    : 'border-sky-400/55 bg-[#0b1220]/92 text-sky-200'
+                }`}
+              >
+                <BookOpenCheck className="h-3.5 w-3.5" />
+                {hud.nearNpc.name} ({hud.nearNpc.distM} м){hud.nearNpc.hasReadyReward ? ' · Награда!' : ''}
+              </button>
+            )}
             {hud.toast && (
               <div className="rounded-lg border border-slate-400/30 bg-[#0b1220]/90 px-3 py-1 text-xs font-medium text-white">
                 {hud.toast.text}
@@ -1193,11 +1379,34 @@ export function HudOverlay({
               <button
                 onClick={onOpenPause}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-slate-400/20 bg-[#0b1220]/70 text-slate-200 hover:border-amber-400/60"
+                title="Меню"
               >
                 <Menu className="h-3.5 w-3.5" />
               </button>
+              {onOpenHelp && (
+                <button
+                  onClick={onOpenHelp}
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-slate-400/20 bg-[#0b1220]/70 text-sky-300 hover:border-amber-400/60"
+                  title="Справка (F1)"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <div className="pointer-events-auto flex items-center gap-1.5">
+              {onOpenStory && (
+                <button
+                  onClick={() => onOpenStory(hud.nearNpc?.id)}
+                  className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-bold ${
+                    hud.nearNpc?.hasReadyReward
+                      ? 'border-amber-400 bg-amber-950/85 text-amber-200'
+                      : 'border-slate-400/25 bg-[#0b1220]/75 text-slate-100 hover:border-amber-400/60'
+                  }`}
+                >
+                  <BookOpenCheck className="h-3.5 w-3.5 text-amber-400" />
+                  Сюжет (F2)
+                </button>
+              )}
               <button
                 onClick={onOpenJobs}
                 className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-bold ${
@@ -1349,6 +1558,20 @@ export function HudOverlay({
                 {hud.activeJob ? 'Заказ в пути (Z)' : 'Заказы (Z)'}
               </button>
 
+              {onOpenStory && (
+                <button
+                  onClick={() => onOpenStory(hud.nearNpc?.id)}
+                  className={`pointer-events-auto inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    hud.nearNpc?.hasReadyReward
+                      ? 'border-amber-400/80 bg-amber-950/80 text-amber-200 hover:bg-amber-900/80'
+                      : 'border-slate-400/30 bg-[#0b1220]/84 text-slate-200 hover:border-amber-400/60'
+                  }`}
+                >
+                  <BookOpenCheck className="h-3.5 w-3.5 text-amber-400" />
+                  Сюжет (F2)
+                </button>
+              )}
+
               <button
                 onClick={onOpenMultiplayer}
                 className={`pointer-events-auto inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
@@ -1367,11 +1590,28 @@ export function HudOverlay({
           {hud.hudMode === 'full' && (
             <div className="hidden flex-col items-end gap-1.5 sm:flex">
               <button
-                onClick={() => setMapOpen(true)}
+                onClick={() => {
+                  if (isCorridor) {
+                    setMapFocus({ x: hud.worldX, z: hud.worldZ, pxPerM: 0.14, nonce: Date.now() });
+                  }
+                  setMapOpen(true);
+                }}
                 className="pointer-events-auto cursor-pointer rounded-lg border border-slate-400/22 bg-[#0b1220]/84 p-1.5 transition-colors hover:border-amber-400/60"
                 title="Открыть большую карту (G)"
               >
-                <TaigaMapSvg hud={hud} roads={roads} roadEvents={roadEvents} size={156} />
+                {isCorridor ? (
+                  <CorridorMapView
+                    mode="mini"
+                    hud={hud}
+                    roads={corridorRoads}
+                    width={168}
+                    height={156}
+                    activeNpcId={storyActiveNpcId}
+                    readyNpcIds={storyReadyNpcIds}
+                  />
+                ) : (
+                  <TaigaMapSvg hud={hud} roads={roads} roadEvents={roadEvents} size={156} />
+                )}
               </button>
               <div className="flex items-center gap-2 text-[11px] text-slate-300">
                 <span>{surfInfo.label}</span>
@@ -1442,6 +1682,24 @@ export function HudOverlay({
             >
               Выпал груз: {hud.nearestDroppedCargoLabel ?? 'груз'} · {hud.nearestDroppedCargoDistM.toFixed(1)} м
               {hud.nearestDroppedCargoDistM <= 5.8 ? ' · Подобрать (P)' : ''}
+            </button>
+          )}
+
+          {hud.nearNpc && onOpenStory && (
+            <button
+              type="button"
+              onClick={() => onOpenStory(hud.nearNpc?.id)}
+              className={`pointer-events-auto flex cursor-pointer items-center gap-2 rounded-lg border px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                hud.nearNpc.hasReadyReward
+                  ? 'border-amber-400 bg-amber-950/92 text-amber-200 hover:bg-amber-900/90'
+                  : 'border-sky-400/55 bg-[#0b1220]/92 text-sky-200 hover:bg-sky-950/90'
+              }`}
+            >
+              <BookOpenCheck className="h-3.5 w-3.5" />
+              <span>
+                [F2] Поговорить: {hud.nearNpc.name} ({hud.nearNpc.role}) · {hud.nearNpc.distM} м
+                {hud.nearNpc.hasReadyReward ? ' · Награда!' : ''}
+              </span>
             </button>
           )}
 

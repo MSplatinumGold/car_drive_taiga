@@ -17,12 +17,39 @@ var MP_CHAT_MAX_LEN = 160;
 var MP_CHAT_COOLDOWN_MS = 550;
 var MP_CHAT_HISTORY_LIMIT = 25;
 var MP_VALID_VEHICLES = [
-  "niva",
+  "bicycle",
+  "oka",
+  "zaz968m",
   "zhiguli",
+  "vaz2109",
+  "vaz2104",
+  "vaz2110",
+  "gaz3110",
+  "granta",
+  "vesta_sw",
+  "corolla",
+  "mark2",
+  "niva",
+  "niva_travel",
   "buhanka",
   "uaz469",
-  "zil131",
-  "kamaz4310"
+  "patriot",
+  "pickup",
+  "ural4320",
+  "kamaz4310",
+  "sobol4x4",
+  "gazelle_next",
+  "transit",
+  "sprinter",
+  "gaz66",
+  "zil130",
+  "gazon_next",
+  "maz5440",
+  "kamaz5490",
+  "volvo_fh",
+  "scania_r",
+  "kraz255b",
+  "maz537"
 ];
 var MP_VALID_UPGRADES = [
   "chains",
@@ -53,13 +80,52 @@ var MP_VALID_DIFF_MODES = [
   "lsd",
   "welded"
 ];
+var MP_VALID_HATS = [
+  "none",
+  "cap",
+  "beanie",
+  "ushanka"
+];
+var MP_VALID_ACCESSORIES = [
+  "none",
+  "scarf",
+  "sunglasses",
+  "backpack"
+];
 var MP_VEHICLE_DIMS = {
-  niva: { length: 3.74, width: 1.68, height: 1.64, massKg: 1210 },
+  bicycle: { length: 1.76, width: 0.56, height: 1.06, massKg: 92 },
+  oka: { length: 3.2, width: 1.42, height: 1.32, massKg: 635 },
+  zaz968m: { length: 3.76, width: 1.54, height: 1.3, massKg: 840 },
   zhiguli: { length: 4.13, width: 1.62, height: 1.44, massKg: 995 },
+  vaz2109: { length: 4.01, width: 1.65, height: 1.3, massKg: 915 },
+  vaz2104: { length: 4.12, width: 1.62, height: 1.34, massKg: 1020 },
+  vaz2110: { length: 4.27, width: 1.68, height: 1.32, massKg: 1040 },
+  gaz3110: { length: 4.87, width: 1.8, height: 1.34, massKg: 1420 },
+  granta: { length: 4.27, width: 1.7, height: 1.36, massKg: 1075 },
+  vesta_sw: { length: 4.41, width: 1.76, height: 1.4, massKg: 1280 },
+  corolla: { length: 4.4, width: 1.75, height: 1.34, massKg: 1215 },
+  mark2: { length: 4.75, width: 1.76, height: 1.32, massKg: 1410 },
+  niva: { length: 3.74, width: 1.68, height: 1.64, massKg: 1210 },
+  niva_travel: { length: 4.1, width: 1.8, height: 1.62, massKg: 1485 },
   buhanka: { length: 4.36, width: 1.94, height: 2.06, massKg: 2150 },
   uaz469: { length: 4.02, width: 1.78, height: 2.01, massKg: 1650 },
-  zil131: { length: 7.04, width: 2.48, height: 2.97, massKg: 6700 },
-  kamaz4310: { length: 7.65, width: 2.5, height: 3.1, massKg: 8400 }
+  patriot: { length: 4.78, width: 1.9, height: 1.9, massKg: 2125 },
+  pickup: { length: 5.26, width: 1.86, height: 1.82, massKg: 2160 },
+  ural4320: { length: 7.36, width: 2.5, height: 2.87, massKg: 8050 },
+  kamaz4310: { length: 7.65, width: 2.5, height: 3.1, massKg: 8400 },
+  sobol4x4: { length: 4.81, width: 2.03, height: 2.24, massKg: 2180 },
+  gazelle_next: { length: 5.6, width: 2.08, height: 2.48, massKg: 2420 },
+  transit: { length: 5.53, width: 2.06, height: 2.49, massKg: 2290 },
+  sprinter: { length: 5.93, width: 2.04, height: 2.62, massKg: 2450 },
+  gaz66: { length: 5.8, width: 2.32, height: 2.49, massKg: 3440 },
+  zil130: { length: 6.67, width: 2.5, height: 2.4, massKg: 4300 },
+  gazon_next: { length: 6.45, width: 2.34, height: 2.52, massKg: 4150 },
+  maz5440: { length: 6.1, width: 2.5, height: 3.45, massKg: 7650 },
+  kamaz5490: { length: 6.15, width: 2.5, height: 3.55, massKg: 7900 },
+  volvo_fh: { length: 6.2, width: 2.52, height: 3.7, massKg: 8200 },
+  scania_r: { length: 6.15, width: 2.52, height: 3.65, massKg: 8100 },
+  kraz255b: { length: 8.64, width: 2.75, height: 2.94, massKg: 11950 },
+  maz537: { length: 8.96, width: 2.88, height: 2.88, massKg: 21600 }
 };
 function packCompactState(s, ageMs = 0) {
   const cargoCount = Math.max(0, Math.min(15, Math.round(s.cargoCount ?? 0)));
@@ -237,6 +303,31 @@ function sanitizeColor(raw, fallback = "#b91c1c") {
   if (typeof raw !== "string") return fallback;
   const c = raw.trim();
   return /^#[0-9a-fA-F]{6}$/.test(c) ? c.toLowerCase() : fallback;
+}
+function sanitizeHatKind(raw, fallback = "beanie") {
+  if (typeof raw === "string" && MP_VALID_HATS.includes(raw)) {
+    return raw;
+  }
+  return fallback;
+}
+function sanitizeAccessoryKind(raw, fallback = "none") {
+  if (typeof raw === "string" && MP_VALID_ACCESSORIES.includes(raw)) {
+    return raw;
+  }
+  return fallback;
+}
+function sanitizeCharacterProfile(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  return {
+    jacketColor: sanitizeColor(src.jacketColor, "#2f5d8a"),
+    pantsColor: sanitizeColor(src.pantsColor, "#242c38"),
+    bootsColor: sanitizeColor(src.bootsColor, "#181b20"),
+    hatKind: sanitizeHatKind(src.hatKind, "beanie"),
+    accessoryKind: sanitizeAccessoryKind(src.accessoryKind, "none")
+  };
+}
+function sanitizeLiveryId(raw) {
+  return raw === "taxi" || raw === "delivery" || raw === "service" ? raw : "stock";
 }
 function sanitizeVehicleId(raw) {
   if (typeof raw === "string" && MP_VALID_VEHICLES.includes(raw)) {
@@ -706,8 +797,10 @@ function handleMessage(player, rawText) {
       name: sanitizeNickname(srcProf.name, `\u0418\u0433\u0440\u043E\u043A ${player.id.slice(1)}`),
       vehicleId: sanitizeVehicleId(srcProf.vehicleId),
       color: sanitizeColor(srcProf.color),
+      livery: sanitizeLiveryId(srcProf.livery),
       upgrades: sanitizeUpgrades(srcProf.upgrades),
       tuning: sanitizeTuning(srcProf.tuning),
+      character: sanitizeCharacterProfile(srcProf.character),
       isHost,
       pingMs: 0
     };
@@ -746,8 +839,10 @@ function handleMessage(player, rawText) {
       name: sanitizeNickname(srcProf.name, player.profile.name),
       vehicleId: sanitizeVehicleId(srcProf.vehicleId),
       color: sanitizeColor(srcProf.color, player.profile.color),
+      livery: sanitizeLiveryId(srcProf.livery),
       upgrades: sanitizeUpgrades(srcProf.upgrades),
       tuning: sanitizeTuning(srcProf.tuning),
+      character: sanitizeCharacterProfile(srcProf.character),
       isHost: room.hostId === player.id
     };
     broadcastRoom(room, { type: "player:profile", player: player.profile });
@@ -936,8 +1031,10 @@ async function startServer() {
         name: `\u0418\u0433\u0440\u043E\u043A ${id.slice(1)}`,
         vehicleId: "zhiguli",
         color: "#b91c1c",
+        livery: "stock",
         upgrades: sanitizeUpgrades({}),
         tuning: sanitizeTuning({}),
+        character: sanitizeCharacterProfile({}),
         isHost: false,
         pingMs: 0
       },

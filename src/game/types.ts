@@ -171,11 +171,20 @@ export interface VehicleWearState {
   tires: number; // 0..1
 }
 
+export interface VehicleUnlockedState {
+  colors: string[];
+  liveries: VehicleLiveryId[];
+  engineStages: EngineStageId[];
+  tireCompounds: TireCompoundId[];
+  diffModes: DiffModeId[];
+}
+
 export interface VehicleOwnedState {
   color: string;
   upgrades: Record<UpgradeId, boolean>;
   snowCoat: number; // 0..1 accumulated snow/mud
   tuning?: VehicleTuning;
+  unlocked?: VehicleUnlockedState;
   owned: boolean;
   xp: number; // отдельный опыт на каждую машину
   odometerKm: number;
@@ -183,6 +192,15 @@ export interface VehicleOwnedState {
   wear: VehicleWearState;
   livery: VehicleLiveryId;
   rareParts: string[]; // ID деталей с коллекционного рынка (шаг 25)
+}
+
+export type ShowroomNodeId = 'engine' | 'tires' | 'suspension' | 'diff' | 'brakes' | 'body';
+
+export interface ShowroomAnchorScreen {
+  id: ShowroomNodeId;
+  x: number; // пиксели экрана (CSS px)
+  y: number;
+  visible: boolean;
 }
 
 export type CharacterHatKind = 'none' | 'cap' | 'beanie' | 'ushanka';
@@ -203,6 +221,9 @@ export type TutorialStageId =
   | 'receive_bike'
   | 'take_first_job'
   | 'deliver_first_job'
+  | 'refuel_and_care'
+  | 'markets_and_style'
+  | 'build_empire'
   | 'completed';
 
 export interface OwnedPropertyEntry {
@@ -240,6 +261,11 @@ export interface EconomyState {
   ownedProperties: OwnedPropertyEntry[];
   ownedBusinesses: OwnedBusinessEntry[];
   employees: HiredEmployeeEntry[];
+  claimedStoryIds?: string[];
+  talkedNpcIds?: string[];
+  ownedCargoTrailer?: boolean;
+  ownedSemiTrailer?: boolean;
+  nicknameChangesCount?: number;
 }
 
 export type CargoKind = 'parcel' | 'crate' | 'jerrycan' | 'barrel' | 'generator';
@@ -414,6 +440,15 @@ export interface HudSnapshot {
   refuelFullCostRub: number;
   odometerKm: number;
   activeJob: HudActiveJobSnapshot | null;
+  nearNpc?: HudNearNpcSnapshot | null;
+}
+
+export interface HudNearNpcSnapshot {
+  id: string;
+  name: string;
+  role: string;
+  distM: number;
+  hasReadyReward: boolean;
 }
 
 export interface HudActiveJobSnapshot {
@@ -422,6 +457,8 @@ export interface HudActiveJobSnapshot {
   stage: 'pickup' | 'deliver';
   targetName: string;
   targetDistM: number;
+  targetWorldX?: number;
+  targetWorldZ?: number;
   /** Угол на точку заказа относительно направления камеры (< 0 слева, > 0 справа). */
   targetScreenAngleRad: number;
   cargoCount: number;
@@ -439,8 +476,24 @@ export interface MpRadarPeer {
   name: string;
   color: string;
   distM: number;
+  worldX?: number;
+  worldZ?: number;
   /** Угол относительно носа машины в радианах: < 0 — слева на экране, > 0 — справа */
   screenAngleRad: number;
+}
+
+export interface CorridorMapRoad {
+  id: string;
+  roadClass:
+    | 'highway_4lane'
+    | 'highway_2lane'
+    | 'city_avenue'
+    | 'city_street'
+    | 'gravel_branch'
+    | 'forest_track'
+    | 'parking_lot';
+  isRing: boolean;
+  nodes: Array<{ x: number; z: number }>;
 }
 
 export interface TouchInputState {

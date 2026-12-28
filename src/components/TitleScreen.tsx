@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Car, Maximize2, Minimize2, Play, Settings, Users, Wrench } from 'lucide-react';
+import { Car, HelpCircle, Maximize2, Minimize2, Play, Settings, Users, Wrench } from 'lucide-react';
 import { BETA_ONLY_ZHIGULI, PRESET_LABELS, VEHICLE_SPECS } from '../game/constants';
 import {
   isFullscreenActive,
@@ -22,6 +22,7 @@ interface TitleScreenProps {
   onOpenBase: () => void;
   onOpenSettings: () => void;
   onOpenMultiplayer: () => void;
+  onOpenHelp?: () => void;
 }
 
 const PRESET_LIST: Array<Exclude<GraphicsPresetId, 'custom'>> = [
@@ -45,6 +46,7 @@ export function TitleScreen({
   onOpenBase,
   onOpenSettings,
   onOpenMultiplayer,
+  onOpenHelp,
 }: TitleScreenProps) {
   const spec = VEHICLE_SPECS[activeVehicle];
   const [fsActive, setFsActive] = useState(false);
@@ -89,19 +91,29 @@ export function TitleScreen({
       {/* Top row */}
       <div className="relative z-10 flex items-start justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tracking-wide text-slate-300">
-          <span>Свободные покатушки без поломок</span>
+          <span>Москва — Камень-на-Оби — Владивосток</span>
           <span aria-hidden="true">·</span>
           <span>
             {BETA_ONLY_ZHIGULI
-              ? 'Бета · Жигули 2105 + прицеп'
-              : '6 советских машин + прицеп'}
+              ? 'Старт: велосипед «Урал» и Жигули 2105'
+              : '33 вида транспорта + полуприцеп'}
           </span>
           <span aria-hidden="true">·</span>
-          <span className="text-emerald-400">Всё бесплатно</span>
+          <span className="text-emerald-400">Кооп до 10 игроков</span>
         </div>
 
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           <div className="flex items-center gap-2">
+            {onOpenHelp && (
+              <button
+                onClick={onOpenHelp}
+                className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/85 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
+                title="Справка для новичков (F1)"
+              >
+                <HelpCircle className="h-4 w-4 text-sky-400" />
+                <span className="hidden sm:inline">Помощь</span>
+              </button>
+            )}
             <button
               onClick={handleFullscreen}
               className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0b1220]/85 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
@@ -167,8 +179,10 @@ export function TitleScreen({
           </svg>
 
           <p className="mt-1 max-w-md text-sm leading-relaxed text-slate-300">
-            Большой живой мир тайги для чилловых покатушек:{' '}
-            {BETA_ONLY_ZHIGULI ? 'Жигули 2105 и прицеп' : '6 советских машин и прицеп'}, дрифт по льду и снегу, смена сезонов и погоды, северное сияние, ретро-магнитола и живое зеркало в салоне.
+            Большой 3D-симулятор доставки и свободной езды через всю Россию: заказы и спецмиссии,
+            топливо и износ,{' '}
+            {BETA_ONLY_ZHIGULI ? 'велосипед «Урал», Жигули 2105 и прицеп' : 'от велосипеда до тягачей 8×8 с полуприцепом'},{' '}
+            тюнинг, гардероб, дома и собственная компания.
           </p>
         </div>
 
@@ -178,7 +192,7 @@ export function TitleScreen({
             className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-amber-500 px-6 py-3 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-400"
           >
             <Play className="h-4 w-4 fill-current" />
-            Выехать в лес
+            В дорогу
           </button>
 
           <button
@@ -231,7 +245,7 @@ export function TitleScreen({
                   : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
             >
-              Россия · Москва — Владивосток (бета)
+              Россия · Москва — Владивосток
             </button>
           </div>
         </div>
@@ -276,13 +290,11 @@ export function TitleScreen({
         <span aria-hidden="true">·</span>
         <span>G — карта</span>
         <span aria-hidden="true">·</span>
-        <span>T — радио</span>
-        <span aria-hidden="true">·</span>
-        <span>Y — прицеп</span>
-        <span aria-hidden="true">·</span>
-        <span>C — салон</span>
+        <span>Z — заказы</span>
         <span aria-hidden="true">·</span>
         <span>B — гараж</span>
+        <span aria-hidden="true">·</span>
+        <span>F1 — справка</span>
       </div>
     </div>
   );

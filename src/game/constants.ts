@@ -1715,6 +1715,43 @@ export const DIFF_MODE_OPTIONS: Array<{
   { id: 'welded', label: 'Заварка', desc: 'Мгновенный срыв обоих колёс в занос на газе' },
 ];
 
+// --- Экономика тюнинга, окраски, прицепов и смены ника (v4) ---
+export const ENGINE_STAGE_PRICES: Record<EngineStageId, number> = {
+  stock: 0,
+  carb: 6_500,
+  injector: 18_500,
+  turbo_sport: 42_000,
+};
+
+export const TIRE_COMPOUND_PRICES: Record<TireCompoundId, number> = {
+  all_season: 0,
+  summer: 5_500,
+  winter_studs: 14_000, // совпадает с UPGRADE_CATALOG.studs (закрыта бесплатная лазейка)
+  semislick: 22_000,
+};
+
+export const DIFF_MODE_PRICES: Record<DiffModeId, number> = {
+  open: 0,
+  lsd: 12_000,
+  welded: 7_500,
+};
+
+export const PAINT_COLOR_PRICE_RUB = 2_000;
+export const TAXI_LIVERY_PRICE_RUB = 8_000;
+export const TUNING_SETUP_FEE_RUB = 1_500;
+export const CARGO_TRAILER_PRICE_RUB = 18_000;
+export const SEMI_TRAILER_PRICE_RUB = 85_000;
+export const NICKNAME_CHANGE_FEE_RUB = 2_500;
+
+export function getPaintPriceRub(hex: string): number {
+  const norm = hex.toLowerCase();
+  // Тёмный графит, металлик и насыщенные эмали чуть дороже базовых
+  if (norm === '#111827' || norm === '#0f172a' || norm === '#1e3a5f' || norm === '#7f1d22') {
+    return 3_000;
+  }
+  return PAINT_COLOR_PRICE_RUB;
+}
+
 export const SURFACE_PHYSICS: Record<
   SurfaceType,
   {
@@ -2621,7 +2658,7 @@ export function getLocationById(id: LocationId): WorldLocation {
   );
 }
 
-export const SAVE_SCHEMA_VERSION = 3;
+export const SAVE_SCHEMA_VERSION = 4;
 export const STARTING_MONEY_RUB = 500;
 export const MAX_SAFE_MONEY_RUB = 1_000_000_000;
 export const MAX_SAFE_XP = 10_000_000;
@@ -2715,6 +2752,13 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
     },
     snowCoat: 0.08,
     tuning: { ...DEFAULT_TUNING },
+    unlocked: {
+      colors: [color.toLowerCase()],
+      liveries: ['stock' as const],
+      engineStages: ['stock' as const],
+      tireCompounds: ['all_season' as const],
+      diffModes: ['open' as const],
+    },
     // Велосипед и Жигули открыты как стартовый тестовый транспорт (до шага 22).
     owned: id === 'bicycle' || id === 'zhiguli' || !BETA_ONLY_ZHIGULI,
     xp: 0,
@@ -2777,6 +2821,11 @@ export function createDefaultSave(initialPreset: Exclude<GraphicsPresetId, 'cust
       ownedProperties: [],
       ownedBusinesses: [],
       employees: [],
+      claimedStoryIds: [],
+      talkedNpcIds: [],
+      ownedCargoTrailer: false,
+      ownedSemiTrailer: false,
+      nicknameChangesCount: 0,
     },
     graphics: { ...GRAPHICS_PRESETS[initialPreset] },
     physics: {

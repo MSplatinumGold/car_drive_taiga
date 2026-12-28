@@ -14,23 +14,27 @@ import {
 import type {
   CharacterAccessoryKind,
   CharacterHatKind,
+  DiffModeId,
   EconomyState,
   EmployeeRole,
+  EngineStageId,
   GraphicsPresetId,
   HiredEmployeeEntry,
   OwnedBusinessEntry,
   OwnedPropertyEntry,
   SaveState,
+  TireCompoundId,
   TutorialStageId,
   VehicleId,
   VehicleLiveryId,
   VehicleTuning,
+  VehicleUnlockedState,
   VehicleWearState,
 } from './types';
 import { DEFAULT_WORLD_MODE } from './worldSchema';
 
-const STORAGE_KEY = 'taiga_drive_save_v3';
-const LEGACY_KEYS = ['taiga_drive_save_v2', 'taiga_drive_save_v1'] as const;
+const STORAGE_KEY = 'taiga_drive_save_v4';
+const LEGACY_KEYS = ['taiga_drive_save_v3', 'taiga_drive_save_v2', 'taiga_drive_save_v1'] as const;
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -93,6 +97,9 @@ function sanitizeTutorialStage(v: unknown): TutorialStageId {
   return v === 'receive_bike' ||
     v === 'take_first_job' ||
     v === 'deliver_first_job' ||
+    v === 'refuel_and_care' ||
+    v === 'markets_and_style' ||
+    v === 'build_empire' ||
     v === 'completed'
     ? v
     : 'welcome';
@@ -204,6 +211,11 @@ function sanitizeEconomy(src: unknown, fallback: EconomyState): EconomyState {
     ownedProperties: sanitizeProperties(obj.ownedProperties),
     ownedBusinesses: sanitizeBusinesses(obj.ownedBusinesses),
     employees: sanitizeEmployees(obj.employees),
+    claimedStoryIds: sanitizeStringList(obj.claimedStoryIds, 64, 48),
+    talkedNpcIds: sanitizeStringList(obj.talkedNpcIds, 32, 32),
+    ownedCargoTrailer: obj.ownedCargoTrailer === true,
+    ownedSemiTrailer: obj.ownedSemiTrailer === true,
+    nicknameChangesCount: clampInt(obj.nicknameChangesCount, 0, 10000, 0),
   };
 }
 
@@ -241,22 +253,82 @@ export function sanitizeSaveObject(
     finalDriveMult: clampNum(src?.finalDriveMult, 0.85, 1.2, DEFAULT_TUNING.finalDriveMult),
   });
 
+  const mergeUnlocked = (
+    src: Partial<VehicleUnlockedState> | undefined,
+    stockColor: string
+  ): VehicleUnlockedState => {
+    const rawColors = Array.isArray(src?.colors) ? src.colors : [];
+    const colors = Array.from(
+      new Set([
+        stockColor.toLowerCase(),
+        ...rawColors
+          .filter((c): c is string => typeof c === 'string' && HEX_COLOR_RE.test(c))
+          .map((c) => c.toLowerCase()),
+      ])
+    );
+    const rawLiv = Array.isArray(src?.liveries) ? src.liveries : [];
+    const liveries = Array.from(
+      new Set<VehicleLiveryId>([
+        'stock',
+        ...rawLiv.filter((l): l is VehicleLiveryId => l === 'stock' || l === 'taxi' || l === 'delivery' || l === 'service'),
+      ])
+    );
+    const rawEng = Array.isArray(src?.engineStages) ? src.engineStages : [];
+    const engineStages = Array.from(
+      new Set<EngineStageId>([
+        'stock',
+        ...rawEng.filter((e): e is EngineStageId => e === 'stock' || e === 'carb' || e === 'injector' || e === 'turbo_sport'),
+      ])
+    );
+    const rawTires = Array.isArray(src?.tireCompounds) ? src.tireCompounds : [];
+    const tireCompounds = Array.from(
+      new Set<TireCompoundId>([
+        'all_season',
+        ...rawTires.filter((t): t is TireCompoundId => t === 'all_season' || t === 'summer' || t === 'winter_studs' || t === 'semislick'),
+      ])
+    );
+    const rawDiff = Array.isArray(src?.diffModes) ? src.diffModes : [];
+    const diffModes = Array.from(
+      new Set<DiffModeId>([
+        'open',
+        ...rawDiff.filter((d): d is DiffModeId => d === 'open' || d === 'lsd' || d === 'welded'),
+      ])
+    );
+    return { colors, liveries, engineStages, tireCompounds, diffModes };
+  };
+
   const mergeVehicle = (id: VehicleId) => {
     const def = fallback.vehicles[id];
     const src = parsed.vehicles?.[id];
     if (!src || typeof src !== 'object') return def;
     const fuelCap = VEHICLE_SPECS[id].fuelCapacityL * 1.4; // запас под доп. бак
+    const unlocked = mergeUnlocked(src.unlocked, def.color);
+    const tuning = mergeTuning(src.tuning);
+    // Не допускаем бесплатной экипировки некупленных узлов при импорте
+    if (!unlocked.engineStages.includes(tuning.engineStage)) tuning.engineStage = 'stock';
+    if (!unlocked.tireCompounds.includes(tuning.tireCompound)) tuning.tireCompound = 'all_season';
+    if (!unlocked.diffModes.includes(tuning.diffMode)) tuning.diffMode = 'open';
+    // Синхронизация апгрейда studs <-> зимней шипованной резины
+    const upgrades = { ...def.upgrades, ...(src.upgrades ?? {}) };
+    if (upgrades.studs && !unlocked.tireCompounds.includes('winter_studs')) {
+      unlocked.tireCompounds.push('winter_studs');
+    }
+    const rawColor = typeof src.color === 'string' && HEX_COLOR_RE.test(src.color) ? src.color.toLowerCase() : def.color.toLowerCase();
+    const safeColor = unlocked.colors.includes(rawColor) ? rawColor : def.color;
+    const rawLiv = sanitizeLivery(src.livery);
+    const safeLiv = unlocked.liveries.includes(rawLiv) ? rawLiv : 'stock';
     return {
-      color: typeof src.color === 'string' && HEX_COLOR_RE.test(src.color) ? src.color : def.color,
-      upgrades: { ...def.upgrades, ...(src.upgrades ?? {}) },
+      color: safeColor,
+      upgrades,
       snowCoat: clampNum(src.snowCoat, 0, 1, def.snowCoat),
-      tuning: mergeTuning(src.tuning),
+      tuning,
+      unlocked,
       owned: typeof src.owned === 'boolean' ? src.owned : def.owned,
       xp: clampInt(src.xp, 0, MAX_SAFE_XP, def.xp),
       odometerKm: clampNum(src.odometerKm, 0, 10_000_000, def.odometerKm),
       fuelL: clampNum(src.fuelL, 0, fuelCap, def.fuelL),
       wear: sanitizeWear(src.wear),
-      livery: sanitizeLivery(src.livery),
+      livery: safeLiv,
       rareParts: sanitizeStringList(src.rareParts, 64, 48),
     };
   };
@@ -456,20 +528,21 @@ export function loadSaveState(
 ): SaveState {
   const fallback = createDefaultSave(initialPreset);
   try {
-    let raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      for (const legacyKey of LEGACY_KEYS) {
-        const legacyRaw = window.localStorage.getItem(legacyKey);
-        if (legacyRaw) {
-          raw = legacyRaw;
-          break;
-        }
-      }
+    // По требованию пользователя старые сейвы (v1/v2/v3) обнуляются при переходе на экономику v4.
+    for (const legacyKey of LEGACY_KEYS) {
+      window.localStorage.removeItem(legacyKey);
     }
-    if (!raw) return fallback;
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      persistSaveState(fallback);
+      return fallback;
+    }
     const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || (parsed as Partial<SaveState>).schemaVersion !== SAVE_SCHEMA_VERSION) {
+      persistSaveState(fallback);
+      return fallback;
+    }
     const state = sanitizeSaveObject(parsed, initialPreset);
-    // Сразу фиксируем мигрированную схему v3, не удаляя старые ключи как страховку.
     persistSaveState(state);
     return state;
   } catch {

@@ -16,32 +16,42 @@ import {
 import {
   CARGO_KIND_ORDER,
   CARGO_TEMPLATES,
+  CARGO_TRAILER_PRICE_RUB,
   CARGO_ZONE_LABELS,
   calcPartRepairCostRub,
   calcRefuelCostRub,
   calcVehicleLevel,
   DEFAULT_CHARACTER,
   DEFAULT_TUNING,
+  DIFF_MODE_PRICES,
   ENGINE_STAGE_OPTIONS,
+  ENGINE_STAGE_PRICES,
   getCargoMeshScaleForZone,
   getCargoZoneLocalOffset,
   getDefaultCargoZonesForVehicle,
+  getPaintPriceRub,
   isSemiTractorId,
   getLocationById,
   GRAPHICS_PRESETS,
   MAX_SAFE_MONEY_RUB,
   MAX_SAFE_XP,
+  NICKNAME_CHANGE_FEE_RUB,
   RADIO_LABELS,
   REPAIR_FULL_COST_RUB,
   SEASON_LABELS,
+  SEMI_TRAILER_PRICE_RUB,
   STARTING_MONEY_RUB,
+  TAXI_LIVERY_PRICE_RUB,
+  TIRE_COMPOUND_PRICES,
   TOW_TRUCK_COST_RUB,
+  TUNING_SETUP_FEE_RUB,
   UPGRADE_CATALOG,
   VEHICLE_CATALOG,
   VEHICLE_ORDER,
   VEHICLE_SPECS,
   WORLD_LOCATIONS,
 } from './constants';
+import { AUCTION_REFRESH_COST_RUB, type AuctionLot } from './auction';
 import { buildEnvironment, EnvironmentBundle } from './environmentBuilder';
 import {
   calcRarePartSellPriceRub,
@@ -59,6 +69,14 @@ import {
   MISSION_KIND_META,
 } from './missions';
 import { VehiclePhysics } from './physics';
+import { NpcSystem } from './npcSystem';
+import {
+  evaluateStoryProgress,
+  getChapterById,
+  getNpcById,
+  getNpcWorldCoords,
+  type StoryNpcId,
+} from './story';
 import { SnowEffectsSystem } from './snowSystem';
 import {
   detectSoftwareWebGL,
@@ -74,6 +92,7 @@ import type {
   AudioSettings,
   CameraMode,
   CharacterAppearance,
+  CorridorMapRoad,
   DebugErrorEntry,
   DebugSnapshot,
   GamePhase,
@@ -91,12 +110,15 @@ import type {
   RoadEventData,
   SaveState,
   SeasonType,
+  ShowroomAnchorScreen,
+  ShowroomNodeId,
   TimeOfDay,
   TouchInputState,
   UpgradeId,
   VehicleId,
   VehicleLiveryId,
   VehicleTuning,
+  VehicleUnlockedState,
   WeatherType,
 } from './types';
 import { ChunkStreamer } from './chunkStreamer';
@@ -358,6 +380,11 @@ export class TaigaGameEngine {
   private chunkStreamer: ChunkStreamer | null = null;
   private corridorProps: CorridorPropsSystem | null = null;
   private corridorCities: CorridorCitiesSystem | null = null;
+  private npcSystem: NpcSystem | null = null;
+  private npcStoryActiveId: StoryNpcId | null = null;
+  private npcStoryReadyIds = new Set<StoryNpcId>();
+  private npcStoryDoneIds = new Set<StoryNpcId>();
+  private npcStoryCacheKey = '';
   private world: WorldRuntime;
   private textures: ProceduralTextureSet;
   private env: EnvironmentBundle;
@@ -373,6 +400,18 @@ export class TaigaGameEngine {
   private localPairCooldowns = new Map<string, number>();
   private marketRefreshNonce = 0;
   private usedMarketRefreshNonce = 0;
+  private auctionRefreshNonce = 0;
+
+  // 3D-шоурум тюнинга в стиле Forza (главная камера, без второго WebGL-контекста)
+  private showroomActive = false;
+  private showroomYaw = 0.72;
+  private showroomPitch = 0.22;
+  private showroomZoom = 1.0;
+  private showroomTargetYaw = 0.72;
+  private showroomTargetPitch = 0.22;
+  private showroomTargetZoom = 1.0;
+  private showroomShiftRight = true;
+  private showroomProjVec = new THREE.Vector3();
 
   private winchLine: THREE.Line;
   private droppedMeshes = new Map<number, THREE.Object3D>();
@@ -747,6 +786,8 @@ export class TaigaGameEngine {
     this.env.updateLods(this.camera.position, this.save.graphics.drawDistance);
     if (this.save.worldMode === 'russia_corridor') {
       this.activateCorridorWorld(false);
+    } else {
+      this.rebuildNpcSystem();
     }
     this.rebuildHeadlightSpots();
     this.applyGraphicsSizingAndComposer();
@@ -1191,6 +1232,7 @@ export class TaigaGameEngine {
     cp.update(this.physics.pos.x, this.physics.pos.z);
     cc.syncPositions(cw.origin);
     cc.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
+    this.rebuildNpcSystem();
     this.snapCameraNearCar();
     if (notify) {
       this.showToast('Карта: Россия (Москва — Владивосток, бета)', 'good');
@@ -1215,10 +1257,59 @@ export class TaigaGameEngine {
     this.physics.resetAt(sp.x, sp.z, sp.headingRad);
     this.syncBikeFromPhysics();
     this.snow.clearTracks();
+    this.rebuildNpcSystem();
     this.snapCameraNearCar();
     if (notify) {
       this.showToast('Карта: Полигон (Тайга)', 'info');
     }
+  }
+
+  private rebuildNpcSystem(): void {
+    if (this.npcSystem) {
+      this.scene.remove(this.npcSystem.group);
+      this.npcSystem.dispose();
+      this.npcSystem = null;
+    }
+    this.npcSystem = new NpcSystem(this.world, this.save.worldMode, this.save.graphics.materialTier);
+    if (this.corridorWorld && this.world === this.corridorWorld) {
+      this.npcSystem.syncPositions(this.corridorWorld.origin);
+    }
+    this.scene.add(this.npcSystem.group);
+    this.npcStoryCacheKey = '';
+    this.refreshStoryNpcCache();
+    this.npcSystem.update(
+      this.physics.pos.x,
+      this.physics.pos.z,
+      this.totalTimeSec,
+      this.npcStoryActiveId,
+      this.npcStoryReadyIds,
+      this.npcStoryDoneIds
+    );
+  }
+
+  private refreshStoryNpcCache(): void {
+    const ec = this.save.economy;
+    const key = `${(ec.claimedStoryIds ?? []).join(',')}|${(ec.talkedNpcIds ?? []).join(',')}|${ec.completedJobs}|${ec.ownedProperties.length}|${ec.ownedBusinesses.length}`;
+    if (key === this.npcStoryCacheKey) return;
+    this.npcStoryCacheKey = key;
+
+    const progress = evaluateStoryProgress(ec);
+    let activeId: StoryNpcId | null = null;
+    const readyIds = new Set<StoryNpcId>();
+    const doneIds = new Set<StoryNpcId>();
+    for (const p of progress) {
+      if (p.status === 'ready') {
+        readyIds.add(p.chapter.npcId);
+        if (!activeId) activeId = p.chapter.npcId;
+      } else if (p.status === 'active') {
+        if (!activeId) activeId = p.chapter.npcId;
+      } else if (p.status === 'claimed') {
+        doneIds.add(p.chapter.npcId);
+      }
+    }
+    this.npcStoryActiveId = activeId;
+    this.npcStoryReadyIds = readyIds;
+    this.npcStoryDoneIds = doneIds;
   }
 
   private snapCameraNearCar(): void {
@@ -1284,9 +1375,49 @@ export class TaigaGameEngine {
     }
   }
 
+  public buyTrailer(kind: 'cargo' | 'semi'): { ok: boolean; error?: string } {
+    const eco = this.save.economy;
+    const isSemi = kind === 'semi';
+    if ((isSemi && eco.ownedSemiTrailer) || (!isSemi && eco.ownedCargoTrailer)) {
+      return { ok: true };
+    }
+    const price = isSemi ? SEMI_TRAILER_PRICE_RUB : CARGO_TRAILER_PRICE_RUB;
+    if (eco.moneyRub < price) {
+      const msg = `Недостаточно средств: нужно ${price.toLocaleString('ru-RU')} ₽`;
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    eco.moneyRub -= price;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + price);
+    if (isSemi) {
+      eco.ownedSemiTrailer = true;
+    } else {
+      eco.ownedCargoTrailer = true;
+    }
+    this.audio.playDeliverySuccess();
+    this.showToast(
+      `Куплен ${isSemi ? 'полуприцеп' : 'грузовой прицеп'} (−${price.toLocaleString('ru-RU')} ₽)`,
+      'good'
+    );
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
   public toggleTrailer(): void {
     if (this.save.activeVehicle === 'bicycle') {
       this.showToast('К велосипеду нельзя прицепить прицеп', 'warn');
+      return;
+    }
+    const semi = isSemiTractorId(this.save.activeVehicle);
+    const owned = semi
+      ? this.save.economy.ownedSemiTrailer === true
+      : this.save.economy.ownedCargoTrailer === true;
+    if (!this.physics.trailerAttached && !owned) {
+      const price = semi ? SEMI_TRAILER_PRICE_RUB : CARGO_TRAILER_PRICE_RUB;
+      this.showToast(
+        `${semi ? 'Полуприцеп' : 'Прицеп'} не куплен — откройте Гараж (B) (${price.toLocaleString('ru-RU')} ₽)`,
+        'warn'
+      );
       return;
     }
     const next = !this.physics.trailerAttached;
@@ -1295,7 +1426,6 @@ export class TaigaGameEngine {
     this.trailerRig.root.visible = next;
     this.syncCargoVisuals();
     this.audio.playClick(next);
-    const semi = isSemiTractorId(this.save.activeVehicle);
     this.showToast(
       semi
         ? next
@@ -1928,6 +2058,13 @@ export class TaigaGameEngine {
     this.persistAndNotify();
   }
 
+  public restartTutorial(): void {
+    this.save.economy.tutorialStage = 'welcome';
+    this.audio.playClick(true);
+    this.showToast('Обучение запущено с начала', 'info');
+    this.persistAndNotify();
+  }
+
   private removeJobCargoIds(ids: number[]): void {
     if (ids.length === 0) return;
     const idSet = new Set(ids);
@@ -2265,6 +2402,7 @@ export class TaigaGameEngine {
       this.corridorProps?.update(this.physics.pos.x, this.physics.pos.z);
       this.corridorCities?.syncPositions(this.corridorWorld.origin);
       this.corridorCities?.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
+      this.npcSystem?.syncPositions(this.corridorWorld.origin);
       this.snapCameraNearCar();
       this.audio.playClick(true);
       this.showToast(`Телепорт (мир): ${Math.round(x)}, ${Math.round(z)}`, 'info');
@@ -2278,6 +2416,52 @@ export class TaigaGameEngine {
     this.showToast(`Телепорт: ${Math.round(x)}, ${Math.round(z)}`, 'info');
     this.phase = 'playing';
     this.emitHud();
+  }
+
+  public talkToNpc(npcId: StoryNpcId): void {
+    const talked = this.save.economy.talkedNpcIds ?? [];
+    if (!talked.includes(npcId)) {
+      this.save.economy.talkedNpcIds = [...talked, npcId];
+      this.refreshStoryNpcCache();
+      this.persistAndNotify();
+    }
+  }
+
+  public claimStoryReward(chapterId: string): { ok: boolean; error?: string; rewardRub?: number } {
+    const chapter = getChapterById(chapterId);
+    if (!chapter) return { ok: false, error: 'Глава не найдена' };
+    const claimed = this.save.economy.claimedStoryIds ?? [];
+    if (claimed.includes(chapterId)) {
+      return { ok: false, error: 'Награда уже получена' };
+    }
+    const prog = evaluateStoryProgress(this.save.economy).find((p) => p.chapter.id === chapterId);
+    if (!prog || prog.status !== 'ready') {
+      return { ok: false, error: 'Условия главы ещё не выполнены' };
+    }
+    this.save.economy.claimedStoryIds = [...claimed, chapterId];
+    const talked = this.save.economy.talkedNpcIds ?? [];
+    if (!talked.includes(chapter.npcId)) {
+      this.save.economy.talkedNpcIds = [...talked, chapter.npcId];
+    }
+    const reward = chapter.rewardRub;
+    this.save.economy.moneyRub = Math.min(MAX_SAFE_MONEY_RUB, this.save.economy.moneyRub + reward);
+    this.save.economy.totalEarnedRub = Math.min(
+      MAX_SAFE_MONEY_RUB,
+      this.save.economy.totalEarnedRub + reward
+    );
+    this.audio.playClick(true);
+    this.showToast(`+${reward.toLocaleString('ru-RU')} ₽ · ${chapter.title}`, 'good');
+    this.refreshStoryNpcCache();
+    this.persistAndNotify();
+    return { ok: true, rewardRub: reward };
+  }
+
+  public teleportToNpc(npcId: StoryNpcId): { ok: boolean } {
+    const npc = getNpcById(npcId);
+    const coords = getNpcWorldCoords(npc, this.save.worldMode);
+    // Спавним машину рядом с НПС, чтобы не оказаться внутри персонажа
+    this.teleportToCoords(coords.x + 8, coords.z + 8);
+    return { ok: true };
   }
 
   public clearDebugErrors(): void {
@@ -2482,6 +2666,11 @@ export class TaigaGameEngine {
       ownedProperties: [],
       ownedBusinesses: [],
       employees: [],
+      claimedStoryIds: [],
+      talkedNpcIds: [],
+      ownedCargoTrailer: false,
+      ownedSemiTrailer: false,
+      nicknameChangesCount: 0,
     };
     for (const id of VEHICLE_ORDER) {
       const v = this.save.vehicles[id];
@@ -2491,6 +2680,14 @@ export class TaigaGameEngine {
       v.wear = { engine: 1, suspension: 1, brakes: 1, tires: 1 };
       v.livery = 'stock';
       v.rareParts = [];
+      v.tuning = { ...DEFAULT_TUNING };
+      v.unlocked = {
+        colors: [v.color.toLowerCase()],
+        liveries: ['stock'],
+        engineStages: ['stock'],
+        tireCompounds: ['all_season'],
+        diffModes: ['open'],
+      };
       v.owned = id === 'zhiguli';
     }
     this.physics.refreshPerformanceBonuses();
@@ -2572,26 +2769,83 @@ export class TaigaGameEngine {
     );
   }
 
-  public paintVehicle(hex: string): void {
-    this.save.vehicles[this.save.activeVehicle].color = hex;
+  private ensureVehicleUnlocked(id: VehicleId): VehicleUnlockedState {
+    const owned = this.save.vehicles[id];
+    if (!owned.unlocked) {
+      owned.unlocked = {
+        colors: [owned.color.toLowerCase()],
+        liveries: ['stock'],
+        engineStages: ['stock'],
+        tireCompounds: ['all_season'],
+        diffModes: ['open'],
+      };
+    }
+    return owned.unlocked;
+  }
+
+  public paintVehicle(hex: string): boolean {
+    const norm = hex.toLowerCase();
+    const id = this.save.activeVehicle;
+    const owned = this.save.vehicles[id];
+    const unlocked = this.ensureVehicleUnlocked(id);
+    if (!unlocked.colors.includes(norm)) {
+      const price = getPaintPriceRub(norm);
+      if (this.save.economy.moneyRub < price) {
+        this.showToast(`Недостаточно средств на покраску: ${price.toLocaleString('ru-RU')} ₽`, 'bad');
+        return false;
+      }
+      this.save.economy.moneyRub -= price;
+      this.save.economy.totalSpentRub = Math.min(
+        MAX_SAFE_MONEY_RUB * 10,
+        this.save.economy.totalSpentRub + price
+      );
+      unlocked.colors.push(norm);
+      this.audio.playDeliverySuccess();
+      this.showToast(`Кузов перекрашен (−${price.toLocaleString('ru-RU')} ₽)`, 'good');
+    } else {
+      this.audio.playClick(true);
+    }
+    owned.color = hex;
     this.rebuildCarRig();
     this.persistAndNotify();
     this.syncMpProfile();
+    return true;
   }
 
-  public setVehicleLivery(livery: VehicleLiveryId): void {
+  public setVehicleLivery(livery: VehicleLiveryId): boolean {
     const id = this.save.activeVehicle;
     const allowed: VehicleLiveryId =
       livery === 'taxi' && !VEHICLE_CATALOG[id].isTaxiEligible ? 'stock' : livery;
-    this.save.vehicles[id].livery = allowed;
+    const owned = this.save.vehicles[id];
+    const unlocked = this.ensureVehicleUnlocked(id);
+    if (allowed === 'taxi' && !unlocked.liveries.includes('taxi')) {
+      if (this.save.economy.moneyRub < TAXI_LIVERY_PRICE_RUB) {
+        this.showToast(
+          `Ливрея «Такси» стоит ${TAXI_LIVERY_PRICE_RUB.toLocaleString('ru-RU')} ₽`,
+          'bad'
+        );
+        return false;
+      }
+      this.save.economy.moneyRub -= TAXI_LIVERY_PRICE_RUB;
+      this.save.economy.totalSpentRub = Math.min(
+        MAX_SAFE_MONEY_RUB * 10,
+        this.save.economy.totalSpentRub + TAXI_LIVERY_PRICE_RUB
+      );
+      unlocked.liveries.push('taxi');
+      this.audio.playDeliverySuccess();
+      this.showToast(`Установлена ливрея «Такси» (−${TAXI_LIVERY_PRICE_RUB.toLocaleString('ru-RU')} ₽)`, 'good');
+    } else {
+      this.audio.playClick(true);
+      this.showToast(
+        allowed === 'taxi' ? 'Оформление: Такси' : 'Оформление: Обычный кузов',
+        'info'
+      );
+    }
+    owned.livery = allowed;
     this.rebuildCarRig();
-    this.audio.playClick(true);
-    this.showToast(
-      allowed === 'taxi' ? 'Оформление: Такси' : 'Оформление: Обычный кузов',
-      'info'
-    );
     this.persistAndNotify();
     this.syncMpProfile();
+    return true;
   }
 
   private applyClothingItemToCharacter(item: ClothingItem): void {
@@ -2620,7 +2874,32 @@ export class TaigaGameEngine {
     const ch = this.save.economy.character;
     const owned = ch.ownedClothingIds;
     if (patch.name !== undefined) {
-      ch.name = sanitizeNickname(patch.name, DEFAULT_CHARACTER.name);
+      const nextName = sanitizeNickname(patch.name, DEFAULT_CHARACTER.name);
+      if (nextName !== ch.name) {
+        const changes = this.save.economy.nicknameChangesCount ?? 0;
+        if (changes >= 1) {
+          if (this.save.economy.moneyRub < NICKNAME_CHANGE_FEE_RUB) {
+            this.showToast(
+              `Смена позывного стоит ${NICKNAME_CHANGE_FEE_RUB.toLocaleString('ru-RU')} ₽`,
+              'bad'
+            );
+            return;
+          }
+          this.save.economy.moneyRub -= NICKNAME_CHANGE_FEE_RUB;
+          this.save.economy.totalSpentRub = Math.min(
+            MAX_SAFE_MONEY_RUB * 10,
+            this.save.economy.totalSpentRub + NICKNAME_CHANGE_FEE_RUB
+          );
+          this.showToast(
+            `Позывной изменён на «${nextName}» (−${NICKNAME_CHANGE_FEE_RUB.toLocaleString('ru-RU')} ₽)`,
+            'good'
+          );
+        } else {
+          this.showToast(`Позывной изменён на «${nextName}» (первая смена бесплатно)`, 'good');
+        }
+        ch.name = nextName;
+        this.save.economy.nicknameChangesCount = changes + 1;
+      }
     }
     if (patch.jacketColor !== undefined) {
       const col = sanitizeColor(patch.jacketColor, DEFAULT_CHARACTER.jacketColor);
@@ -3106,6 +3385,14 @@ export class TaigaGameEngine {
     owned.upgrades[id] = true;
     if (id === 'chains') {
       this.physics.chainsEquipped = true;
+    } else if (id === 'studs') {
+      // Синхронизируем платную шипованную резину с тюнинг-шинами
+      const unlocked = this.ensureVehicleUnlocked(this.save.activeVehicle);
+      if (!unlocked.tireCompounds.includes('winter_studs')) {
+        unlocked.tireCompounds.push('winter_studs');
+      }
+      const t = owned.tuning ?? DEFAULT_TUNING;
+      owned.tuning = { ...t, tireCompound: 'winter_studs' };
     }
     this.physics.loadVehicle(this.save.activeVehicle, owned, true);
     this.rebuildCarRig();
@@ -3118,13 +3405,87 @@ export class TaigaGameEngine {
     this.syncMpProfile();
   }
 
-  public updateTuning(patch: Partial<VehicleTuning>): void {
-    const owned = this.save.vehicles[this.save.activeVehicle];
+  public updateTuning(patch: Partial<VehicleTuning>): boolean {
+    const id = this.save.activeVehicle;
+    if (id === 'bicycle') {
+      this.showToast('Двигатель, дифференциал и сход-развал недоступны для велосипеда', 'info');
+      return false;
+    }
+    const owned = this.save.vehicles[id];
+    const unlocked = this.ensureVehicleUnlocked(id);
     const current = owned.tuning ?? DEFAULT_TUNING;
+    const eco = this.save.economy;
+    let totalCost = 0;
+
+    // 1. Покупка/переключение двигателя
+    if (patch.engineStage !== undefined && patch.engineStage !== current.engineStage) {
+      if (!unlocked.engineStages.includes(patch.engineStage)) {
+        totalCost += ENGINE_STAGE_PRICES[patch.engineStage];
+      }
+    }
+    // 2. Покупка/переключение резины
+    if (patch.tireCompound !== undefined && patch.tireCompound !== current.tireCompound) {
+      if (!unlocked.tireCompounds.includes(patch.tireCompound)) {
+        totalCost += TIRE_COMPOUND_PRICES[patch.tireCompound];
+      }
+    }
+    // 3. Покупка/переключение дифференциала
+    if (patch.diffMode !== undefined && patch.diffMode !== current.diffMode) {
+      if (!unlocked.diffModes.includes(patch.diffMode)) {
+        totalCost += DIFF_MODE_PRICES[patch.diffMode];
+      }
+    }
+    // 4. Плата за работу СТО при изменении тонких настроек подвески/КПП/тормозов
+    const setupKeys: Array<keyof VehicleTuning> = [
+      'rideHeightCm',
+      'springRateMult',
+      'frontCamberDeg',
+      'rearCamberDeg',
+      'steeringLockDeg',
+      'brakeBiasFront',
+      'finalDriveMult',
+    ];
+    const hasSetupChange = setupKeys.some(
+      (k) => patch[k] !== undefined && Math.abs(Number(patch[k]) - Number(current[k])) > 1e-4
+    );
+    if (hasSetupChange) {
+      totalCost += TUNING_SETUP_FEE_RUB;
+    }
+
+    if (totalCost > 0 && eco.moneyRub < totalCost) {
+      this.showToast(`Недостаточно средств: нужно ${totalCost.toLocaleString('ru-RU')} ₽`, 'bad');
+      return false;
+    }
+
+    if (totalCost > 0) {
+      eco.moneyRub -= totalCost;
+      eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + totalCost);
+    }
+
+    if (patch.engineStage !== undefined && !unlocked.engineStages.includes(patch.engineStage)) {
+      unlocked.engineStages.push(patch.engineStage);
+    }
+    if (patch.tireCompound !== undefined && !unlocked.tireCompounds.includes(patch.tireCompound)) {
+      unlocked.tireCompounds.push(patch.tireCompound);
+      if (patch.tireCompound === 'winter_studs') {
+        owned.upgrades.studs = true;
+      }
+    }
+    if (patch.diffMode !== undefined && !unlocked.diffModes.includes(patch.diffMode)) {
+      unlocked.diffModes.push(patch.diffMode);
+    }
+
     owned.tuning = { ...current, ...patch };
-    this.physics.loadVehicle(this.save.activeVehicle, owned, true);
+    this.physics.loadVehicle(id, owned, true);
+    if (totalCost > 0) {
+      this.audio.playDeliverySuccess();
+      this.showToast(`Тюнинг применён (−${totalCost.toLocaleString('ru-RU')} ₽)`, 'good');
+    } else {
+      this.audio.playClick(true);
+    }
     this.persistAndNotify();
     this.syncMpProfile();
+    return true;
   }
 
   public resetTuning(): void {
@@ -3132,9 +3493,175 @@ export class TaigaGameEngine {
     owned.tuning = { ...DEFAULT_TUNING };
     this.physics.loadVehicle(this.save.activeVehicle, owned, true);
     this.audio.playClick(true);
-    this.showToast('Настройки сброшены в сток', 'info');
+    this.showToast('Настройки сброшены в сток (купленные узлы сохранены)', 'info');
     this.persistAndNotify();
     this.syncMpProfile();
+  }
+
+  // --- Локальный аукцион редких и заряженных авто ---
+  public getAuctionRefreshNonce(): number {
+    return this.auctionRefreshNonce;
+  }
+
+  public refreshAuction(): boolean {
+    const eco = this.save.economy;
+    if (eco.moneyRub < AUCTION_REFRESH_COST_RUB) {
+      this.showToast(
+        `Обновление аукциона стоит ${AUCTION_REFRESH_COST_RUB.toLocaleString('ru-RU')} ₽`,
+        'bad'
+      );
+      return false;
+    }
+    eco.moneyRub -= AUCTION_REFRESH_COST_RUB;
+    eco.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, eco.totalSpentRub + AUCTION_REFRESH_COST_RUB);
+    this.auctionRefreshNonce += 1;
+    this.audio.playClick(true);
+    this.showToast(`Лоты аукциона обновлены (−${AUCTION_REFRESH_COST_RUB.toLocaleString('ru-RU')} ₽)`, 'info');
+    this.persistAndNotify();
+    return true;
+  }
+
+  public buyAuctionVehicle(lot: AuctionLot, paidRub: number): { ok: boolean; error?: string } {
+    const target = this.save.vehicles[lot.vehicleId];
+    if (!target) return { ok: false, error: 'Модель не найдена' };
+    if (target.owned) {
+      return { ok: false, error: 'Такая машина уже есть в вашем гараже' };
+    }
+    const cost = Math.max(lot.startBidRub, Math.round(paidRub));
+    if (this.save.economy.moneyRub < cost) {
+      const msg = `Недостаточно средств для оплаты лота: ${cost.toLocaleString('ru-RU')} ₽`;
+      this.showToast(msg, 'bad');
+      return { ok: false, error: msg };
+    }
+    this.save.economy.moneyRub -= cost;
+    this.save.economy.totalSpentRub = Math.min(MAX_SAFE_MONEY_RUB * 10, this.save.economy.totalSpentRub + cost);
+    target.owned = true;
+    target.color = lot.color;
+    target.livery = lot.livery;
+    target.odometerKm = lot.odometerKm;
+    target.wear = { ...lot.wear };
+    target.fuelL = VEHICLE_SPECS[lot.vehicleId].fuelCapacityL * 0.75;
+    target.tuning = {
+      ...DEFAULT_TUNING,
+      engineStage: lot.engineStage,
+      tireCompound: lot.tireCompound,
+      diffMode: lot.diffMode,
+    };
+    const unlocked = this.ensureVehicleUnlocked(lot.vehicleId);
+    if (!unlocked.colors.includes(lot.color.toLowerCase())) unlocked.colors.push(lot.color.toLowerCase());
+    if (!unlocked.liveries.includes(lot.livery)) unlocked.liveries.push(lot.livery);
+    if (!unlocked.engineStages.includes(lot.engineStage)) unlocked.engineStages.push(lot.engineStage);
+    if (!unlocked.tireCompounds.includes(lot.tireCompound)) unlocked.tireCompounds.push(lot.tireCompound);
+    if (!unlocked.diffModes.includes(lot.diffMode)) unlocked.diffModes.push(lot.diffMode);
+    for (const up of lot.bonusUpgrades) {
+      target.upgrades[up] = true;
+    }
+    if (lot.tireCompound === 'winter_studs') target.upgrades.studs = true;
+    this.audio.playDeliverySuccess();
+    this.showToast(
+      `Аукцион выигран: ${lot.title} (−${cost.toLocaleString('ru-RU')} ₽)`,
+      'good'
+    );
+    this.persistAndNotify();
+    return { ok: true };
+  }
+
+  // --- 3D-шоурум тюнинга (Forza-стиль без второго WebGL-контекста) ---
+  public setShowroomMode(active: boolean, shiftRight = true): void {
+    this.showroomActive = active;
+    this.showroomShiftRight = shiftRight;
+    if (active) {
+      this.showroomYaw = 0.78;
+      this.showroomTargetYaw = 0.78;
+      this.showroomPitch = 0.22;
+      this.showroomTargetPitch = 0.22;
+      this.showroomZoom = 1.0;
+      this.showroomTargetZoom = 1.0;
+    }
+  }
+
+  public focusShowroomNode(node: ShowroomNodeId): void {
+    const isBike = this.save.activeVehicle === 'bicycle';
+    if (isBike) {
+      this.showroomTargetYaw = node === 'tires' ? 1.45 : 0.95;
+      this.showroomTargetPitch = 0.2;
+      this.showroomTargetZoom = 0.92;
+      return;
+    }
+    switch (node) {
+      case 'engine':
+        this.showroomTargetYaw = 0.45;
+        this.showroomTargetPitch = 0.26;
+        this.showroomTargetZoom = 0.88;
+        break;
+      case 'tires':
+        this.showroomTargetYaw = 1.32;
+        this.showroomTargetPitch = 0.14;
+        this.showroomTargetZoom = 0.92;
+        break;
+      case 'suspension':
+        this.showroomTargetYaw = 1.56;
+        this.showroomTargetPitch = 0.1;
+        this.showroomTargetZoom = 0.86;
+        break;
+      case 'diff':
+        this.showroomTargetYaw = Math.PI - 0.35;
+        this.showroomTargetPitch = 0.16;
+        this.showroomTargetZoom = 0.92;
+        break;
+      case 'brakes':
+        this.showroomTargetYaw = 1.98;
+        this.showroomTargetPitch = 0.15;
+        this.showroomTargetZoom = 0.9;
+        break;
+      case 'body':
+      default:
+        this.showroomTargetYaw = 0.78;
+        this.showroomTargetPitch = 0.26;
+        this.showroomTargetZoom = 1.08;
+        break;
+    }
+  }
+
+  public getShowroomAnchors(): ShowroomAnchorScreen[] {
+    const w = Math.max(1, this.mountEl.clientWidth);
+    const h = Math.max(1, this.mountEl.clientHeight);
+    const isBike = this.save.activeVehicle === 'bicycle';
+    const halfL = Math.max(0.85, this.physics.spec.bodyLength * 0.45);
+    const halfW = Math.max(0.32, this.physics.spec.bodyWidth * 0.48);
+
+    const locals: Array<{ id: ShowroomNodeId; x: number; y: number; z: number }> = isBike
+      ? [
+          { id: 'body', x: 0, y: 0.95, z: 0.1 },
+          { id: 'tires', x: 0, y: 0.38, z: 0.65 },
+        ]
+      : [
+          { id: 'engine', x: 0.1, y: 0.95, z: halfL * 0.78 },
+          { id: 'tires', x: halfW * 0.95, y: 0.42, z: halfL * 0.62 },
+          { id: 'suspension', x: halfW * 0.95, y: 0.68, z: -halfL * 0.05 },
+          { id: 'brakes', x: -halfW * 0.92, y: 0.42, z: -halfL * 0.56 },
+          { id: 'diff', x: 0, y: 0.58, z: -halfL * 0.92 },
+          { id: 'body', x: -halfW * 0.35, y: 1.55, z: 0.1 },
+        ];
+
+    this.camera.updateMatrixWorld();
+    return locals.map((pt) => {
+      this.showroomProjVec.set(pt.x, pt.y, pt.z).applyQuaternion(this._renderQuat).add(this._renderPos);
+      this.showroomProjVec.project(this.camera);
+      const visible =
+        this.showroomProjVec.z >= -1 &&
+        this.showroomProjVec.z <= 1 &&
+        this.showroomProjVec.x >= -1.05 &&
+        this.showroomProjVec.x <= 1.05 &&
+        this.showroomProjVec.y >= -1.05 &&
+        this.showroomProjVec.y <= 1.05;
+      return {
+        id: pt.id,
+        x: (this.showroomProjVec.x * 0.5 + 0.5) * w,
+        y: (-this.showroomProjVec.y * 0.5 + 0.5) * h,
+        visible,
+      };
+    });
   }
 
   // --- Коллекционный рынок редких деталей (шаг 25) ---
@@ -3418,6 +3945,11 @@ export class TaigaGameEngine {
     return this.world.roadPolylines;
   }
 
+  public getCorridorMapRoads(): CorridorMapRoad[] {
+    if (!this.corridorWorld) return [];
+    return this.corridorWorld.roadMeshDefs;
+  }
+
   public getRoadEvents(): RoadEventData[] {
     return this.world.roadEvents;
   }
@@ -3613,7 +4145,7 @@ export class TaigaGameEngine {
         return;
       }
     }
-    if (this.phase === 'playing' && this.dragPointerId === null) {
+    if ((this.phase === 'playing' || (this.phase === 'base' && this.showroomActive)) && this.dragPointerId === null) {
       this.pointerDragging = true;
       this.dragPointerId = e.pointerId;
       this.lastPointerX = e.clientX;
@@ -3646,6 +4178,11 @@ export class TaigaGameEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    if (this.phase === 'base' && this.showroomActive) {
+      this.showroomTargetYaw -= dx * 0.008;
+      this.showroomTargetPitch = THREE.MathUtils.clamp(this.showroomTargetPitch + dy * 0.006, 0.06, 0.95);
+      return;
+    }
     if (this.cameraMode === 'orbit') {
       this.orbitYaw -= dx * 0.007;
       this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.006, 0.05, 1.15);
@@ -3672,6 +4209,12 @@ export class TaigaGameEngine {
   };
 
   private readonly onWheel = (e: WheelEvent) => {
+    if (this.phase === 'base' && this.showroomActive) {
+      e.preventDefault();
+      const step = Math.sign(e.deltaY) * 0.1;
+      this.showroomTargetZoom = THREE.MathUtils.clamp(this.showroomTargetZoom + step, 0.72, 1.65);
+      return;
+    }
     if (this.phase !== 'playing') return;
     if (this.cameraMode === 'cockpit' || this.cameraMode === 'hood') return;
     e.preventDefault();
@@ -4021,11 +4564,23 @@ export class TaigaGameEngine {
         this.chunkStreamer?.syncPositions(this.corridorWorld.origin);
         this.corridorProps?.syncPositions(this.corridorWorld.origin);
         this.corridorCities?.syncPositions(this.corridorWorld.origin);
+        this.npcSystem?.syncPositions(this.corridorWorld.origin);
         this.remoteCars.shiftOrigin(shift.shiftX, shift.shiftZ);
       }
       this.chunkStreamer?.update(this.physics.pos.x, this.physics.pos.z, 2);
       this.corridorProps?.update(this.physics.pos.x, this.physics.pos.z);
       this.corridorCities?.update(this.physics.pos.x, this.physics.pos.z, this.totalTimeSec);
+    }
+    if (this.npcSystem) {
+      this.refreshStoryNpcCache();
+      this.npcSystem.update(
+        this.physics.pos.x,
+        this.physics.pos.z,
+        this.totalTimeSec,
+        this.npcStoryActiveId,
+        this.npcStoryReadyIds,
+        this.npcStoryDoneIds
+      );
     }
 
     // Interpolate physics state cleanly to exact render frame time (ZERO discrete step jitter!)
@@ -4452,6 +5007,36 @@ export class TaigaGameEngine {
     // Smooth camera zoom interpolation
     this.cameraZoom = THREE.MathUtils.lerp(this.cameraZoom, this.cameraZoomTarget, 1 - Math.exp(-10 * dt));
 
+    if (this.phase === 'base' && this.showroomActive) {
+      const k = 1 - Math.exp(-8.5 * dt);
+      this.showroomYaw = THREE.MathUtils.lerp(this.showroomYaw, this.showroomTargetYaw, k);
+      this.showroomPitch = THREE.MathUtils.lerp(this.showroomPitch, this.showroomTargetPitch, k);
+      this.showroomZoom = THREE.MathUtils.lerp(this.showroomZoom, this.showroomTargetZoom, k);
+      const isBike = this.save.activeVehicle === 'bicycle';
+      const baseDist = isBike ? 3.8 : this.physics.spec.bodyLength > 5.0 ? 10.6 : 6.2;
+      const dist = baseDist * this.showroomZoom;
+      const carYaw = Math.atan2(this._fwd.x, this._fwd.z);
+      const yaw = carYaw + this.showroomYaw;
+      this._v1.set(
+        this._renderPos.x + Math.sin(yaw) * Math.cos(this.showroomPitch) * dist,
+        this._renderPos.y + Math.sin(this.showroomPitch) * dist + (isBike ? 0.75 : 0.95),
+        this._renderPos.z + Math.cos(yaw) * Math.cos(this.showroomPitch) * dist
+      );
+      this.camPos.lerp(this._v1, 1 - Math.exp(-7 * dt));
+      // Смещаем точку фокуса вправо, чтобы машина была левее правой панели тюнинга
+      this._v2.set(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(
+        this.showroomShiftRight && this.mountEl.clientWidth >= 900 ? (isBike ? 0.7 : 1.55) : 0
+      );
+      this.camTarget.set(
+        this._renderPos.x + this._v2.x,
+        this._renderPos.y + (isBike ? 0.78 : 0.85),
+        this._renderPos.z + this._v2.z
+      );
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camTarget);
+      return;
+    }
+
     if (this.phase === 'title' || this.phase === 'base') {
       this.titleAngle += dt * 0.14;
       const dist = this.phase === 'base' ? 7.8 : 9.2;
@@ -4641,6 +5226,8 @@ export class TaigaGameEngine {
             name: remote.profile.name,
             color: remote.profile.color,
             distM: Math.round(pDist),
+            worldX: pose.x,
+            worldZ: pose.z,
             screenAngleRad: Math.atan2(dotRight, dotFwd),
           });
         }
@@ -4666,6 +5253,8 @@ export class TaigaGameEngine {
         stage: j.stage,
         targetName: tName,
         targetDistM: Math.round(jDist),
+        targetWorldX: tx,
+        targetWorldZ: tz,
         targetScreenAngleRad: Math.atan2(jDotRight, jDotFwd),
         cargoCount: j.stage === 'pickup' ? j.offer.cargoItems.length : j.attachedCount,
         expectedCargoCount: j.offer.cargoItems.length,
@@ -4767,6 +5356,17 @@ export class TaigaGameEngine {
       ),
       odometerKm: owned.odometerKm,
       activeJob: activeJobSnap,
+      nearNpc: (() => {
+        const nearest = this.npcSystem?.findNearestNpc(this.physics.pos.x, this.physics.pos.z, 22);
+        if (!nearest) return null;
+        return {
+          id: nearest.spec.id,
+          name: nearest.spec.name,
+          role: nearest.spec.role,
+          distM: Math.round(nearest.distM),
+          hasReadyReward: this.npcStoryReadyIds.has(nearest.spec.id),
+        };
+      })(),
     };
     this.callbacks.onHudUpdate(snap);
   }
@@ -4811,6 +5411,11 @@ export class TaigaGameEngine {
       this.scene.remove(this.corridorCities.group);
       this.corridorCities.dispose();
       this.corridorCities = null;
+    }
+    if (this.npcSystem) {
+      this.scene.remove(this.npcSystem.group);
+      this.npcSystem.dispose();
+      this.npcSystem = null;
     }
     this.snow.dispose();
     this.textures.dispose();

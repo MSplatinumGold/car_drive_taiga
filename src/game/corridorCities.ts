@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { CorridorWorld } from './corridorWorld';
+import { buildKamenLandmarks } from './kamenLandmarks';
 import { buildMoscowLandmarks } from './moscowLandmarks';
+import { buildVladivostokLandmarks } from './vladivostokLandmarks';
 import type { GraphicsSettings, TimeOfDay } from './types';
 import type { CitySpec, FloatingOriginState } from './worldSchema';
 
@@ -784,6 +786,46 @@ export class CorridorCitiesSystem {
         const [zx, zz, zr] = zones[i];
         if (Math.hypot(lx - zx, lz - zz) < zr + bRad) return true;
       }
+    } else if (city.id === 'kamen_na_obi') {
+      const lx = wx - city.centerX;
+      const lz = wz - city.centerZ;
+      const bRad = Math.hypot(w, d) * 0.5;
+      // Компактная вытянутая вдоль Оби граница города (между ЖД и берегом Оби)
+      if (lx < -265 || lx > 165 || Math.abs(lz) > 495) return true;
+      // Коридор железной дороги x = -295
+      if (Math.abs(lx + 295) < 16 + bRad) return true;
+      // Защитные зоны доминант (элеватор, вокзал, водонапорная башня, ДК+площадь, Покровский храм)
+      const zones: Array<[number, number, number]> = [
+        [100, -345, 58],
+        [-268, -95, 42],
+        [-268, -182, 22],
+        [-35, -125, 50],
+        [100, 155, 28],
+      ];
+      for (let i = 0; i < zones.length; i++) {
+        const [zx, zz, zr] = zones[i];
+        if (Math.hypot(lx - zx, lz - zz) < zr + bRad) return true;
+      }
+    } else if (city.id === 'vladivostok') {
+      const lx = wx - city.centerX;
+      const lz = wz - city.centerZ;
+      const bRad = Math.hypot(w, d) * 0.5;
+      // Береговые и сопочные границы Владивостока (восточнее начинается порт и бухта Золотой Рог)
+      if (lx < -520 || lx > 145 || Math.abs(lz) > 460) return true;
+      // Защитные зоны телевышки, видовой «Орлиное Гнездо», кранов порта, ростральной колонны и маяка
+      const zones: Array<[number, number, number]> = [
+        [-135, -210, 32],
+        [-55, -245, 34],
+        [158, -110, 26],
+        [164, -195, 26],
+        [170, -280, 26],
+        [18, 165, 28],
+        [82, 325, 24],
+      ];
+      for (let i = 0; i < zones.length; i++) {
+        const [zx, zz, zr] = zones[i];
+        if (Math.hypot(lx - zx, lz - zz) < zr + bRad) return true;
+      }
     } else if (city.hasRingRoad && city.ringRadiusM) {
       const dist = Math.hypot(wx - city.centerX, wz - city.centerZ);
       if (dist + Math.hypot(w, d) * 0.5 > city.ringRadiusM - 24) return true;
@@ -1046,7 +1088,7 @@ export class CorridorCitiesSystem {
       placeAvenueRow(0, 0, 1700, 0, 48, 86, 8, 13);        // Шоссе Энтузиастов
       placeAvenueRow(0, 0, -1700, 0, 48, 86, 9, 15);       // Кутузовский проспект
       placeAvenueRow(0, 0, 0, 1840, 46, 90, 9, 14);        // Варшавское шоссе
-      placeAvenueRow(0, 0, -1180, -1320, 46, 90, 9, 15);   // Тверская / Ленинградское
+      placeAvenueRow(-310, -350, -1180, -1320, 46, 90, 9, 15); // Тверская / Ленинградское (от СЗ дуги Садового)
       placeAvenueRow(0, 0, 740, -1680, 46, 92, 9, 15);     // Ярославское / ВДНХ
       placeAvenueRow(0, 0, -135, -1840, 46, 96, 9, 14);    // Дмитровское шоссе
       placeAvenueRow(-260, 460, -1180, 1340, 46, 92, 10, 16); // Ленинский проспект
@@ -1066,7 +1108,7 @@ export class CorridorCitiesSystem {
           if (Math.hypot(cx + 1280, cz + 105) < 180) continue;
           if (Math.hypot(cx + 720, cz - 840) < 185) continue;
 
-          const openDir = (['n', 's', 'e', 'w'] as const)[Math.abs(Math.round((cx + cz) / 210)) % 4];
+          const openDir = (['n', 's'] as const)[Math.abs(Math.round((cx + cz) / 210)) % 2];
           const floors = normMkad > 0.55 ? 14 + (Math.abs(cx * 2 + cz) % 4) * 2 : 11 + (Math.abs(cx + cz) % 3) * 2;
           addCourtyardBlock(cx, cz, openDir, 0.9 + (Math.abs(cx) % 3) * 0.04, floors);
         }
@@ -1131,155 +1173,187 @@ export class CorridorCitiesSystem {
         addParkedCar(-280 - i * 8, -16.5, -Math.PI * 0.5, carPalette[(i + 3) % carPalette.length]);
       }
     } else if (city.id === 'kamen_na_obi') {
-      // Центральная площадь Камень-на-Оби (СЗ от перекрёстка -60, 0)
-      addPlazaPad(-115, -62, 74, 70);
-      tryAdd(lowBricks, -135, -86, 36, 13, 14, 0, 1.0, {
-        hasCanopy: true,
-        canopyDir: 1,
-        hasShopSign: true,
-      });
-      tryAdd(lowBricks, -150, -48, 14, 11, 28, 0, 0.94);
-      // Обелиск / стела на площади
-      const obGeo = new THREE.BoxGeometry(2.8, 11, 2.8);
-      this.ownedGeos.push(obGeo);
-      const oy = this.world.sampleWorldHeight(city.centerX - 106, city.centerZ - 58);
-      const ob = new THREE.Mesh(obGeo, mats.monumentMat);
-      ob.position.set(-106, oy + 5.5, -58);
-      grp.add(ob);
+      // Центральная площадь перед Домом Культуры и обелиском Славы (-35, -125)
+      addPlazaPad(-35, -122, 68, 64);
       for (const [tx, tz] of [
-        [-94, -44],
-        [-118, -44],
-        [-94, -72],
-        [-118, -72],
+        [-10, -104],
+        [-60, -104],
+        [-10, -142],
+        [-60, -142],
       ] as const) {
-        addTree(tx, tz, 'conifer', 1.02);
+        addTree(tx, tz, 'conifer', 1.05);
       }
-      addBench(-106, -46, 0);
-      addBench(-106, -70, Math.PI);
+      addBench(-48, -108, 0);
+      addBench(-22, -108, 0);
 
-      // Кирпичная главная улица вдоль kamen_ave_ew (z = ±24)
-      for (const lx of [-240, -185, -125, -15, 35, 85, 130]) {
+      // Советский кирпичный центр вдоль главной улицы kamen_main_ns (x = 35) и kamen_ave_ew (z = 0)
+      for (const lz of [-210, -155, -95, 58, 112, 175, 212]) {
+        tryAdd(lowBricks, 64, lz, 14, 11.5, 28, Math.PI * 0.5, 0.92 + (Math.abs(lz) % 3) * 0.04, {
+          hasCanopy: true,
+          canopyDir: -1,
+          hasShopSign: true,
+        });
+        tryAdd(lowBricks, 6, lz, 14, 9.8, 26, Math.PI * 0.5, 0.94, {
+          hasCanopy: true,
+          canopyDir: 1,
+          hasShopSign: lz % 2 === 0,
+        });
+      }
+      // Компактная кирпичная застройка вдоль главного въезда kamen_ave_ew (z = ±28)
+      for (const lx of [-150, -95, -25, 95, 130]) {
         for (const sz of [-1, 1]) {
-          const h = Math.abs(lx) < 100 ? 11.5 : 8.2;
-          tryAdd(lowBricks, lx, sz * 26, 26, h, 13, 0, 0.92 + (Math.abs(lx) % 3) * 0.04, {
+          tryAdd(lowBricks, lx, sz * 28, 24, 10.5, 13, 0, 0.9 + (Math.abs(lx) % 3) * 0.04, {
             hasCanopy: true,
             canopyDir: sz > 0 ? -1 : 1,
             hasShopSign: true,
           });
         }
       }
-      // Остановки и киоски
-      addBusStop(-140, -9.2, 0);
-      addBusStop(25, 9.2, Math.PI);
-      addKiosk(-35, 15, Math.PI, 0x991b1b);
-      addKiosk(-88, -15, 0, 0x1e40af);
+      // Пара 5-этажных панелек в центре/на юге (реалистичный акцент райцентра, без небоскрёбов)
+      for (const [px, pz, rot] of [
+        [-105, 115, 0],
+        [-105, 165, 0],
+        [-115, -210, Math.PI * 0.5],
+      ] as const) {
+        tryAdd(panels, px, pz, 42, 15.5, 12.5, rot, 0.95, {
+          hasCanopy: true,
+          canopyDir: 1,
+          hasBalconies: true,
+        });
+      }
 
-      // Аккуратная сетка улиц частного сектора (деревянные избы с палисадниками)
-      for (const rowZ of [78, 124, 170, 216, -122, -168, -214]) {
-        for (const colX of [-300, -264, -228, -192, -156, -120, -10, 26, 62, 98]) {
+      // Остановки, киоски и припаркованные машины
+      addBusStop(-105, -10.5, 0);
+      addBusStop(105, 10.5, Math.PI);
+      addBusStop(46.5, -145, Math.PI * 0.5);
+      addKiosk(16, 22, Math.PI, 0x991b1b);
+      addKiosk(-12, -20, 0, 0x1e40af);
+      addKiosk(152, 85, -Math.PI * 0.5, 0x166534);
+      for (let i = 0; i < 5; i++) {
+        addParkedCar(18, -80 + i * 9, 0, carPalette[i % carPalette.length]);
+      }
+
+      // Вытянутый частный сектор (деревянные сибирские избы) между ЖД (x=-220) и берегом (x=140)
+      for (const rowZ of [-455, -408, -360, -312, -210, -162, -114, -66, 62, 108, 156, 204, 292, 340, 388, 436]) {
+        for (const colX of [-248, -190, -148, -106, -64, -22, 68, 104, 136]) {
           const isFacingSouth = rowZ > 0;
-          const tint = 0.88 + hash2i(colX, rowZ) * 0.22;
+          const tint = 0.86 + hash2i(colX, rowZ) * 0.24;
           const w = 10 + (Math.abs(colX + rowZ) % 2) * 2;
           const d = 8.5;
           const ok = tryAdd(woodHouses, colX, rowZ, w, 4.4, d, isFacingSouth ? 0 : Math.PI, tint, {
-            extraMargin: 3.0,
+            extraMargin: 2.8,
           });
           if (ok) {
-            addTree(colX + 9, rowZ + (isFacingSouth ? 7 : -7), 'round', 0.85, 1.5);
+            addTree(colX + 8.5, rowZ + (isFacingSouth ? 6.5 : -6.5), hash2i(rowZ, colX) > 0.5 ? 'conifer' : 'round', 0.88, 1.5);
           }
         }
       }
 
-      // Набережная Оби (перед берегом x ≈ +190) — лодочные ангары и прогулочный ряд деревьев
-      for (const lz of [-185, -135, -85, 90, 140, 190]) {
-        tryAdd(industrials, 148, lz, 26, 6.8, 14, Math.PI * 0.5, 0.9);
+      // Склады/ангары рядом с элеватором (севернее центра) и ЖД
+      for (const lz of [-415, -370, -225]) {
+        tryAdd(industrials, -252, lz, 18, 7.2, 28, Math.PI * 0.5, 0.9);
       }
-      for (let lz = -220; lz <= 220; lz += 28) {
-        if (Math.abs(lz) < 24) continue;
-        addTree(174, lz, Math.abs(lz) % 56 === 0 ? 'conifer' : 'round', 0.98, 2.0);
-        if (Math.abs(lz) % 56 === 0) addBench(168, lz, -Math.PI * 0.5);
-      }
-      for (let i = 0; i < 4; i++) {
-        addParkedCar(-90 + i * 7, 13.0, Math.PI * 0.5, carPalette[i % carPalette.length]);
-      }
-    } else if (city.id === 'vladivostok') {
-      // Центральный террасный район вдоль vl_ave_ew и vl_ave_ns
-      addPlazaPad(-120, -160, 44, 44); // площадка у телебашни на сопке
-      tryAdd(industrials, -148, -160, 12, 7, 22, 0, 0.92); // техкорпус телебашни
-      for (const [tx, tz] of [
-        [-94, -144],
-        [-94, -176],
-        [-144, -132],
-      ] as const) {
-        addTree(tx, tz, 'conifer', 1.05);
+      for (const lz of [-435, -395]) {
+        tryAdd(industrials, 128, lz, 26, 7.5, 16, 0, 0.92);
       }
 
-      // Фасадная застройка вдоль главного проспекта vl_ave_ew
-      for (const lx of [-285, -225, -165, -25, 25]) {
+      // Прогулочный ряд деревьев и скамеек вдоль набережной Оби (x = 175)
+      for (let lz = -440; lz <= 440; lz += 26) {
+        if (Math.abs(lz) < 28) continue;
+        addTree(175, lz, Math.abs(lz) % 52 === 0 ? 'conifer' : 'round', 1.0, 1.8);
+        if (Math.abs(lz) % 52 === 0) addBench(179, lz, -Math.PI * 0.5);
+      }
+      // Лесная опушка западнее железной дороги (визуально отделяет город от сибирской тайги)
+      for (let lz = -500; lz <= 500; lz += 34) {
+        if (Math.abs(lz) < 24) continue;
+        addTree(-322 - (Math.abs(lz) % 3) * 14, lz, Math.abs(lz) % 68 === 0 ? 'round' : 'conifer', 1.1 + hash2i(lz, 7) * 0.35, 2.2);
+      }
+    } else if (city.id === 'vladivostok') {
+      // Техническая площадка у телевышки на сопке «Орлиное Гнездо» (-135, -210)
+      tryAdd(industrials, -172, -210, 14, 7.5, 24, 0, 0.92);
+      for (const [tx, tz] of [
+        [-102, -195],
+        [-102, -230],
+        [-165, -175],
+      ] as const) {
+        addTree(tx, tz, 'conifer', 1.1);
+      }
+
+      // Плотная фасадная застройка вдоль главного проспекта vl_ave_ew (спуск к вантовому мосту)
+      for (const lx of [-415, -355, -295, -225, -165, -20, 15]) {
         for (const sz of [-1, 1]) {
           const isTower = lx >= -165;
           const list = isTower ? towers : panels;
-          const h = isTower ? 32 + (lx === -25 ? 10 : 0) : 25;
-          tryAdd(list, lx, sz * 34, 34, h, 14, 0, 0.92 + (Math.abs(lx) % 2) * 0.06, {
+          const h = isTower ? 36 + (lx === -20 ? 14 : 0) : 26;
+          tryAdd(list, lx, sz * 35, 34, h, 14, 0, 0.9 + (Math.abs(lx) % 3) * 0.05, {
             hasCanopy: true,
             canopyDir: sz > 0 ? -1 : 1,
             hasBalconies: !isTower,
             hasShopSign: !isTower || lx === -165,
           });
-          addTree(lx, sz * 18, 'round', 0.9, 1.5);
+          addTree(lx, sz * 18, sz > 0 ? 'round' : 'conifer', 0.92, 1.5);
         }
       }
 
       // Вертикальная террасная улица vl_ave_ns (x = -80)
-      for (const lz of [-215, -145, -75, 80, 150, 220]) {
+      for (const lz of [-315, -245, -155, -80, 82, 155, 230, 305]) {
         for (const sx of [-1, 1]) {
           const lx = -80 + sx * 36;
-          tryAdd(panels, lx, lz, 38, 28 + (Math.abs(lz) % 3) * 4, 13, Math.PI * 0.5, 0.9, {
+          tryAdd(panels, lx, lz, 38, 28 + (Math.abs(lz) % 4) * 4, 13, Math.PI * 0.5, 0.9, {
             hasCanopy: true,
             canopyDir: sx > 0 ? -1 : 1,
             hasBalconies: true,
-            hasShopSign: Math.abs(lz) === 75 || Math.abs(lz) === 80,
+            hasShopSign: Math.abs(lz) === 80 || Math.abs(lz) === 82,
           });
         }
       }
 
-      // Южные террасные жилые кварталы сопками
-      for (const rowZ of [115, 195, 275]) {
-        for (const colX of [-360, -280, -200]) {
-          addCourtyardBlock(colX, rowZ, rowZ === 195 ? 's' : 'n', 0.88, 9);
+      // Южные террасные жилые микрорайоны на сопках
+      for (const rowZ of [115, 200, 285]) {
+        for (const colX of [-430, -340, -240, -165]) {
+          addCourtyardBlock(colX, rowZ, rowZ === 200 ? 's' : 'n', 0.88, 10 + (Math.abs(colX) % 3) * 2);
         }
       }
-      // Северные террасы
-      for (const rowZ of [-125, -215]) {
-        for (const colX of [-340, -245]) {
-          tryAdd(panels, colX, rowZ, 44, 24, 12, 0.0, 0.92, { hasBalconies: true });
-          addTree(colX - 14, rowZ + 16, 'conifer', 0.98);
-          addTree(colX + 14, rowZ + 16, 'round', 0.98);
+      // Северные террасы (вид на Золотой Рог)
+      for (const rowZ of [-115, -205, -295]) {
+        for (const colX of [-440, -335, -245]) {
+          tryAdd(panels, colX, rowZ, 44, 24 + (Math.abs(rowZ) % 2) * 8, 12, 0.0, 0.92, { hasBalconies: true });
+          addTree(colX - 15, rowZ + 17, 'conifer', 1.0);
+          addTree(colX + 15, rowZ + 17, 'round', 1.0);
         }
+      }
+      // Сопки — зелёные хвойные массивы вдоль серпантинов
+      for (let i = 0; i < 36; i++) {
+        const ang = (i / 36) * Math.PI * 2;
+        const rx = 430 + hash2i(i, 11) * 70;
+        const rz = 360 + hash2i(i, 19) * 65;
+        addTree(Math.cos(ang) * rx - 80, Math.sin(ang) * rz, i % 3 === 0 ? 'round' : 'conifer', 1.08 + hash2i(i, 3) * 0.35, 2.0);
       }
 
-      // Портовые склады и штабели контейнеров вдоль берега Золотого Рога (севернее моста)
-      for (const lz of [-220, -155, -90]) {
-        tryAdd(industrials, 74, lz, 44, 10.5, 20, 0, 0.88);
+      // Портовые склады и плотные штабели контейнеров вдоль берега Золотого Рога (севернее моста)
+      for (const lz of [-250, -185, -120, -55]) {
+        tryAdd(industrials, 82, lz, 44, 11.0, 20, 0, 0.88);
       }
-      for (let row = 0; row < 4; row++) {
+      for (let row = 0; row < 5; row++) {
         for (let col = 0; col < 5; col++) {
-          const lx = 58 + col * 14;
-          const lz = -268 + row * 12;
+          const lx = 68 + col * 14;
+          const lz = -300 + row * 13;
           const c = containerPalette[(row + col) % containerPalette.length];
           addContainer(lx, lz, 0, 0, c);
           if ((row + col) % 2 === 0) addContainer(lx, lz, 1, 0, containerPalette[(row + col + 2) % containerPalette.length]);
-          if (row === 1 && col % 2 === 1) {
+          if (row % 2 === 1 && col % 2 === 1) {
             addContainer(lx, lz, 2, 0, containerPalette[(col + 1) % containerPalette.length]);
           }
         }
       }
-      // Остановки и припаркованные машины
-      addBusStop(-195, -10.2, 0);
-      addBusStop(-15, 10.2, Math.PI);
+      // Остановки, киоски и припаркованные машины
+      addBusStop(-220, -10.5, 0);
+      addBusStop(-15, 10.5, Math.PI);
+      addBusStop(-91.5, -150, -Math.PI * 0.5);
       addKiosk(-104, 16, Math.PI, 0x0f766e);
+      addKiosk(-56, -20, 0, 0x1d4ed8);
       for (let i = 0; i < 6; i++) {
-        addParkedCar(-240 + i * 8, 14.5, Math.PI * 0.5, carPalette[i % carPalette.length]);
+        addParkedCar(-265 + i * 8, 14.5, Math.PI * 0.5, carPalette[i % carPalette.length]);
       }
     }
 
@@ -1704,8 +1778,15 @@ export class CorridorCitiesSystem {
             { wx: city.centerX, wz: city.centerZ + 980, w: 15 },
           ]
         : city.id === 'kamen_na_obi'
-        ? [{ wx: city.centerX - 60, wz: city.centerZ, w: 11 }]
-        : [{ wx: city.centerX - 80, wz: city.centerZ, w: 12.5 }];
+        ? [
+            { wx: city.centerX + 35, wz: city.centerZ, w: 11.5 },
+            { wx: city.centerX + 165, wz: city.centerZ, w: 10.5 },
+            { wx: city.centerX - 220, wz: city.centerZ, w: 10.5 },
+          ]
+        : [
+            { wx: city.centerX - 80, wz: city.centerZ, w: 12.5 },
+            { wx: city.centerX + 42, wz: city.centerZ, w: 11.5 },
+          ];
 
     const stripeGeo = new THREE.BoxGeometry(0.65, 0.08, 3.2);
     const poleGeo = new THREE.CylinderGeometry(0.11, 0.14, 5.2, 6);
@@ -2008,21 +2089,27 @@ export class CorridorCitiesSystem {
         beaconMat: mats.beaconMat,
         towerMat: mats.towerMat,
       });
+    } else if (city.id === 'kamen_na_obi') {
+      beaconMesh = buildKamenLandmarks({
+        city,
+        grp,
+        world: this.world,
+        ownedGeos: this.ownedGeos,
+        ownedMaterials: this.ownedMaterials,
+        ownedTextures: this.ownedTextures,
+        beaconMat: mats.beaconMat,
+        monumentMat: mats.monumentMat,
+      });
     } else if (city.id === 'vladivostok') {
-      const lx = -120;
-      const lz = -160;
-      const by = this.world.sampleWorldHeight(city.centerX + lx, city.centerZ + lz);
-      const mastGeo = new THREE.CylinderGeometry(0.9, 4.2, 118, 6);
-      this.ownedGeos.push(mastGeo);
-      const mast = new THREE.Mesh(mastGeo, mats.monumentMat);
-      mast.position.set(lx, by + 59, lz);
-      grp.add(mast);
-      const bGeo = new THREE.SphereGeometry(2.0, 8, 8);
-      this.ownedGeos.push(bGeo);
-      beaconMesh = new THREE.Mesh(bGeo, mats.beaconMat);
-      beaconMesh.position.set(lx, by + 119, lz);
-      grp.add(beaconMesh);
-      this.world.addWorldCollider(city.centerX + lx, city.centerZ + lz, 5, 118, 'building', false);
+      beaconMesh = buildVladivostokLandmarks({
+        city,
+        grp,
+        world: this.world,
+        ownedGeos: this.ownedGeos,
+        ownedMaterials: this.ownedMaterials,
+        beaconMat: mats.beaconMat,
+        monumentMat: mats.monumentMat,
+      });
     }
 
     // 5. Дорожный знак въезда в город со стороны трассы
@@ -2031,15 +2118,15 @@ export class CorridorCitiesSystem {
       city.id === 'moscow'
         ? 'МКАД · ТТК · САДОВОЕ'
         : city.id === 'kamen_na_obi'
-        ? 'СИБИРЬ · РЕКА ОБЬ'
-        : 'ДАЛЬНИЙ ВОСТОК · ПОРТ'
+        ? 'СИБИРЬ · РЕКА ОБЬ · ЖД'
+        : 'ДАЛЬНИЙ ВОСТОК · СОПКИ · ПОРТ'
     );
     this.ownedTextures.push(signTex);
     const signMat = new THREE.MeshBasicMaterial({ map: signTex });
     this.ownedMaterials.push(signMat);
 
     const signOffsetX =
-      city.id === 'moscow' ? 1715 : city.id === 'kamen_na_obi' ? -360 : -490;
+      city.id === 'moscow' ? 1715 : city.id === 'kamen_na_obi' ? -405 : -515;
     const signOffsetZ = 18;
     const sy = this.world.sampleWorldHeight(city.centerX + signOffsetX, city.centerZ + signOffsetZ);
     const boardGeo = new THREE.BoxGeometry(0.35, 3.0, 7.6);

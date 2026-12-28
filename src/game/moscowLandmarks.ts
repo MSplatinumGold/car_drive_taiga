@@ -339,7 +339,10 @@ export function buildMoscowLandmarks(args: BuildMoscowLandmarksArgs): THREE.Mesh
     const sx = -640;
     const sz = 290;
     const by = groundAt(sx, sz);
-    const bowlOuter = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(64, 58, 22, 24, 1, true)), stoneWhiteMat);
+    const bowlMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xe5e7eb, roughness: 0.8, metalness: 0.06, side: THREE.DoubleSide })
+    );
+    const bowlOuter = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(64, 58, 22, 24, 1, true)), bowlMat);
     bowlOuter.position.set(sx, by + 11, sz);
     grp.add(bowlOuter);
     const bowlRoof = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(54, 10.5, 6, 24)), concreteLightMat);

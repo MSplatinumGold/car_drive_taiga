@@ -384,7 +384,8 @@ export class CorridorWorld implements WorldRuntime {
         addLinearRoad('msk_shosse_entuziastov', city.centerX, city.centerZ, city.centerX + 1760, city.centerZ, 16.0, 2.0, true);
         addLinearRoad('msk_kutuzovsky', city.centerX, city.centerZ, city.centerX - 1760, city.centerZ, 16.0, 2.0, true);
         addLinearRoad('msk_varshavskoe', city.centerX, city.centerZ, city.centerX, city.centerZ + 1900, 15.0, 1.8, true);
-        addLinearRoad('msk_tverskaya_leningradka', city.centerX, city.centerZ, city.centerX - 1220, city.centerZ - 1380, 15.0, 1.8, true);
+        // Начало вынесено на СЗ дугу Садового кольца, чтобы луч не резал стены Кремля
+        addLinearRoad('msk_tverskaya_leningradka', city.centerX - 310, city.centerZ - 350, city.centerX - 1220, city.centerZ - 1380, 15.0, 1.8, true);
         addLinearRoad('msk_yaroslavskoe', city.centerX, city.centerZ, city.centerX + 760, city.centerZ - 1720, 14.0, 1.8, true);
         addLinearRoad('msk_dmitrovskoe', city.centerX, city.centerZ, city.centerX - 140, city.centerZ - 1900, 13.5, 1.6, true);
         // Ленинский и Волгоградский начинаются за рекой от Садового кольца (без косых двойных пересечений русла)
@@ -395,11 +396,67 @@ export class CorridorWorld implements WorldRuntime {
       }
 
       if (city.id === 'kamen_na_obi') {
-        addLinearRoad('kamen_ave_ew', city.centerX - 360, city.centerZ, city.centerX + 165, city.centerZ, 11.0, 1.4, true);
-        addLinearRoad('kamen_ave_ns', city.centerX - 60, city.centerZ - 260, city.centerX - 60, city.centerZ + 260, 11.0, 1.4, true);
+        // Главный въезд с трассы М-7 к мосту через Обь (x=-420 .. +195)
+        addLinearRoad('kamen_ave_ew', city.centerX - 420, city.centerZ, city.centerX + 195, city.centerZ, 11.5, 1.4, true);
+        // Три параллельные Оби улицы (город вытянут с севера на юг вдоль левого берега)
+        addLinearRoad('kamen_embankment', city.centerX + 165, city.centerZ - 490, city.centerX + 165, city.centerZ + 480, 9.5, 1.2, true);
+        addLinearRoad('kamen_main_ns', city.centerX + 35, city.centerZ - 500, city.centerX + 35, city.centerZ + 480, 11.5, 1.4, true);
+        addLinearRoad('kamen_west_ns', city.centerX - 220, city.centerZ - 450, city.centerX - 220, city.centerZ + 440, 9.5, 1.2, true);
+        // Поперечные связки для закольцованных городских маршрутов (север у элеватора и юг)
+        addLinearRoad('kamen_cross_n', city.centerX - 220, city.centerZ - 260, city.centerX + 165, city.centerZ - 260, 9.0, 1.1, true);
+        addLinearRoad('kamen_cross_s', city.centerX - 220, city.centerZ + 250, city.centerX + 165, city.centerZ + 250, 9.0, 1.1, true);
       } else if (city.id === 'vladivostok') {
-        addLinearRoad('vl_ave_ew', city.centerX - 420, city.centerZ, city.centerX + 55, city.centerZ, 12.5, 1.5, true);
-        addLinearRoad('vl_ave_ns', city.centerX - 80, city.centerZ - 260, city.centerX - 80, city.centerZ + 260, 11.5, 1.4, true);
+        const cx = city.centerX;
+        const cz = city.centerZ;
+        // Главный спуск к вантовому мосту и вертикальная террасная улица
+        addLinearRoad('vl_ave_ew', cx - 540, cz, cx + 95, cz, 12.5, 1.5, true);
+        addLinearRoad('vl_ave_ns', cx - 80, cz - 380, cx - 80, cz + 410, 11.5, 1.4, true);
+        // Подъезд в контейнерный порт (севернее вантового моста)
+        addLinearRoad('vl_port_road', cx + 42, cz, cx + 42, cz - 280, 10.5, 1.3, true);
+        // Вспомогательная дуга по северной сопке (серпантин к видовой «Орлиное Гнездо»)
+        const serpN = catmullRomPoints([
+          { x: cx - 440, z: cz },
+          { x: cx - 390, z: cz - 190 },
+          { x: cx - 250, z: cz - 340 },
+          { x: cx - 80, z: cz - 320 },
+          { x: cx + 42, z: cz - 280 },
+        ], 10);
+        this.roadPolylinesWorld.push(serpN);
+        this.roadMeshDefs.push({
+          id: 'vl_serpentine_n',
+          roadClass: 'city_avenue',
+          surface: 'asphalt',
+          widthM: 10.0,
+          shoulderM: 1.2,
+          hasGuardrail: true,
+          hasStreetLamps: true,
+          hasPowerLine: false,
+          isRing: false,
+          nodes: serpN,
+        });
+        this.registerRoadPolyline('vl_serpentine_n', serpN, 10.0, 1.2, 'asphalt', 'city_avenue');
+        // Южная террасная дорога вокруг сопки к маяку
+        const serpS = catmullRomPoints([
+          { x: cx - 440, z: cz },
+          { x: cx - 380, z: cz + 210 },
+          { x: cx - 220, z: cz + 360 },
+          { x: cx - 80, z: cz + 370 },
+          { x: cx + 45, z: cz + 310 },
+        ], 10);
+        this.roadPolylinesWorld.push(serpS);
+        this.roadMeshDefs.push({
+          id: 'vl_serpentine_s',
+          roadClass: 'city_avenue',
+          surface: 'asphalt',
+          widthM: 10.0,
+          shoulderM: 1.2,
+          hasGuardrail: true,
+          hasStreetLamps: true,
+          hasPowerLine: false,
+          isRing: false,
+          nodes: serpS,
+        });
+        this.registerRoadPolyline('vl_serpentine_s', serpS, 10.0, 1.2, 'asphalt', 'city_avenue');
       }
     }
 
